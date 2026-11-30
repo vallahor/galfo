@@ -44,6 +44,7 @@ local nvim_get_hl = api.nvim_get_hl
 local nvim_set_hl = api.nvim_set_hl
 local nvim_list_bufs = api.nvim_list_bufs
 local nvim_win_get_position = api.nvim_win_get_position
+local nvim_get_option_value = api.nvim_get_option_value
 
 local IS_WINDOWS = fn.has("win32") == 1
 
@@ -1632,38 +1633,56 @@ local function setup_autocmds()
 	})
 
 	if not config.no_modified then
-		api.nvim_create_autocmd("OptionSet", {
-			pattern = "modified",
-			callback = function()
-				local bufnr = nvim_get_current_buf()
-				local index = buf_index[bufnr]
-				if not index then
-					return
+		local modified_opts = { buf = 0 }
+
+		local function on_modified_changed(ev)
+			local bufnr = ev.buf ~= 0 and ev.buf or nvim_get_current_buf()
+			local index = buf_index[bufnr]
+			if not index then
+				return
+			end
+
+			---@type Tab
+			local tab = tabs_cache[index]
+
+			-- Typing in Insert mode can only set 'modified'; undo goes through TextChanged.
+			if ev.event == "TextChangedI" and tab.modified ~= 0 then
+				return
+			end
+
+			modified_opts.buf = bufnr
+			local modified = nvim_get_option_value("modified", modified_opts) and STATES.MODIFIED or 0
+
+			if tab.modified == modified then
+				return
+			end
+
+			tab.modified = modified
+
+			tab_rerender(tab)
+			local width_changed = tab_set_new_display(tab)
+
+			if viewport.lo <= index and index <= viewport.hi then
+				if width_changed then
+					viewport_state.tab_width_changed = true
+				else
+					viewport_state.simple_redraw = true
 				end
+				redrawtabline()
+			end
+		end
 
-				---@type Tab
-				local tab = tabs_cache[index]
-				local modified = bo[bufnr].modified and STATES.MODIFIED or 0
-
-				if tab.modified == modified then
-					return
-				end
-
-				tab.modified = modified
-
-				tab_rerender(tab)
-				local width_changed = tab_set_new_display(tab)
-
-				if viewport.lo <= index and index <= viewport.hi then
-					if width_changed then
-						viewport_state.tab_width_changed = true
-					else
-						viewport_state.simple_redraw = true
-					end
-					redrawtabline()
-				end
-			end,
-		})
+		if fn.exists("##BufModifiedSet") == 1 then
+			api.nvim_create_autocmd("BufModifiedSet", { callback = on_modified_changed })
+		else
+			-- Nvim 0.13 removed BufModifiedSet. OptionSet does not fire for every
+			-- 'modified' change, so the text and write events cover the rest.
+			api.nvim_create_autocmd("OptionSet", { pattern = "modified", callback = on_modified_changed })
+			api.nvim_create_autocmd(
+				{ "TextChanged", "TextChangedI", "BufWritePost", "BufReadPost" },
+				{ callback = on_modified_changed }
+			)
+		end
 	end
 
 	if not config.no_diagnostic then
