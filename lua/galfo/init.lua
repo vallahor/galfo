@@ -1344,7 +1344,7 @@ function Galfo.next_tab()
 end
 
 function Galfo.prev_tab_cycle()
-	if sidebar.focus then
+	if sidebar.focus or #buf_cache == 0 then
 		return
 	end
 
@@ -1354,7 +1354,7 @@ function Galfo.prev_tab_cycle()
 end
 
 function Galfo.next_tab_cycle()
-	if sidebar.focus then
+	if sidebar.focus or #buf_cache == 0 then
 		return
 	end
 
@@ -1364,7 +1364,7 @@ function Galfo.next_tab_cycle()
 end
 
 function Galfo.move_to_begin()
-	if sidebar.focus then
+	if sidebar.focus or #buf_cache == 0 then
 		return
 	end
 
@@ -1373,7 +1373,7 @@ function Galfo.move_to_begin()
 end
 
 function Galfo.move_to_end()
-	if sidebar.focus then
+	if sidebar.focus or #buf_cache == 0 then
 		return
 	end
 
