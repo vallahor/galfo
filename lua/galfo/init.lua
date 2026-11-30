@@ -1999,7 +1999,8 @@ function Galfo.restore_session(state)
 		vim.cmd.only()
 	end
 
-	vim.uv.chdir(state.cwd)
+	-- :cd fires DirChanged; vim.uv.chdir only changes the process directory.
+	pcall(vim.cmd.cd, state.cwd)
 
 	tabs_pin_cache = {}
 	Galfo.close_all_tabs(false)
