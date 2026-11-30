@@ -1521,24 +1521,36 @@ function Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_tab_left(force)
+	if not viewport.index then
+		return
+	end
 	local bufnr = buf_cache[viewport.index - 1]
 
 	Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_tab_right(force)
+	if not viewport.index then
+		return
+	end
 	local bufnr = buf_cache[viewport.index + 1]
 
 	Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_all_tab_left(force)
+	if not viewport.index then
+		return
+	end
 	for i = viewport.index - 1, 1, -1 do
 		Galfo.close_tab(buf_cache[i], force)
 	end
 end
 
 function Galfo.close_all_tab_right(force)
+	if not viewport.index then
+		return
+	end
 	for i = #buf_cache, viewport.index + 1, -1 do
 		Galfo.close_tab(buf_cache[i], force)
 
