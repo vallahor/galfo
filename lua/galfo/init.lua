@@ -24,8 +24,8 @@ local table_remove = table.remove
 local strcharpart = fn.strcharpart
 local win_findbuf = fn.win_findbuf
 local stdpath = fn.stdpath
-local json_encode = fn.json_encode
-local json_decode = fn.json_decode
+local json_encode = vim.json.encode
+local json_decode = vim.json.decode
 local mkdir = fn.mkdir
 
 local nvim_strwidth = api.nvim_strwidth
@@ -1635,7 +1635,7 @@ local function setup_autocmds()
 			viewport.buf = buf
 
 			if sidebar.enabled and sidebar_filetypes[bo[buf].filetype] then
-				sidebar.winnr = nvim_get_current_win()
+				sidebar.winnr = ev.win or nvim_get_current_win()
 			else
 				sidebar.focus = false
 			end
