@@ -1252,6 +1252,9 @@ function I.GalfoRender()
 		end
 
 		viewport_state.updated = false
+		viewport_state.size_changed = false
+		viewport_state.tab_width_changed = false
+		viewport_state.simple_redraw = false
 		viewport.display = table_concat(tabs)
 	end
 	return viewport.display
