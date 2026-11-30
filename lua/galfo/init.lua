@@ -694,7 +694,11 @@ local function resolve_update_tab(buf)
 	if not index then
 		return
 	end
-	local tail = tabs_cache[index].tail
+	local old_tab = tabs_cache[index]
+	if old_tab.icon then
+		icon_cache_remove(old_tab.ext)
+	end
+	local tail = old_tab.tail
 	local dir, new_tail, ext = I.resolve_buf_name(buf)
 	if not I.always_show_path and tail ~= new_tail then
 		repeated_names_remove(buf, tail)
