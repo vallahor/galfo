@@ -1135,6 +1135,9 @@ function I.GalfoRender()
 		local current_tab = tabs_cache[viewport.index]
 
 		if current_tab == nil then
+			if #tabs_cache == 0 then
+				viewport.display = viewport.endfix
+			end
 			return viewport.display
 		end
 
