@@ -1905,6 +1905,7 @@ _G.TabOnClick = function(bufnr, clicks, button, mods)
 end
 
 local function save_layout()
+	local cur_win = nvim_get_current_win()
 	local win_bufs = {}
 	local wins = api.nvim_list_wins()
 	for i = 1, #wins do
@@ -1912,10 +1913,14 @@ local function save_layout()
 		local buf = api.nvim_win_get_buf(win)
 		local ft = bo[buf].filetype
 		local bt = bo[buf].buftype
-		if bt == "" and not sidebar_filetypes[ft] then
+		local path = nvim_buf_get_name(buf)
+		if bt == "" and path ~= "" and not sidebar_filetypes[ft] then
 			win_bufs[win] = {
-				path = nvim_buf_get_name(buf),
+				path = path,
 				cursor = api.nvim_win_get_cursor(win),
+				width = api.nvim_win_get_width(win),
+				height = api.nvim_win_get_height(win),
+				focus = win == cur_win or nil,
 			}
 		end
 	end
@@ -1926,7 +1931,14 @@ local function save_layout()
 			if not data then
 				return nil
 			end
-			return { type = "leaf", path = data.path, cursor = data.cursor }
+			return {
+				type = "leaf",
+				path = data.path,
+				cursor = data.cursor,
+				width = data.width,
+				height = data.height,
+				focus = data.focus,
+			}
 		end
 		local children = {}
 		for i = 1, #node[2] do
@@ -1948,52 +1960,125 @@ local function save_layout()
 	}
 end
 
-local function restore_layout(layout, bufs_by_path)
-	local wins = api.nvim_list_wins()
-	for i = 2, #wins do
-		pcall(api.nvim_win_close, wins[i], true)
+-- Drop leaves whose file is gone and collapse containers left with one child,
+-- so a deleted file does not leave a window showing a duplicate buffer.
+local function prune_layout(node, bufs_by_path)
+	if node.type == "leaf" then
+		return bufs_by_path[node.path] and node or nil
 	end
+	local children = {}
+	for i = 1, #node.children do
+		local child = prune_layout(node.children[i], bufs_by_path)
+		if child then
+			children[#children + 1] = child
+		end
+	end
+	if #children == 0 then
+		return nil
+	elseif #children == 1 then
+		return children[1]
+	end
+	return { type = node.type, children = children }
+end
 
-	local function build(node)
-		local win = nvim_get_current_win()
+---@return integer? focus_win window of the leaf that had focus when saved
+local function restore_layout(layout, bufs_by_path)
+	-- Keep sidebars and one file window; close the rest.
+	local base
+	local cur = nvim_get_current_win()
+	local wins = api.nvim_list_wins()
+	local function is_file_win(win)
+		return api.nvim_win_get_config(win).relative == ""
+			and not sidebar_filetypes[bo[api.nvim_win_get_buf(win)].filetype]
+	end
+	if is_file_win(cur) then
+		base = cur
+	else
+		for i = 1, #wins do
+			if is_file_win(wins[i]) then
+				base = wins[i]
+				break
+			end
+		end
+	end
+	if not base then
+		vim.cmd("botright vnew")
+		base = nvim_get_current_win()
+	end
+	for i = 1, #wins do
+		local win = wins[i]
+		if win ~= base and (is_file_win(win) or api.nvim_win_get_config(win).relative ~= "") then
+			pcall(api.nvim_win_close, win, true)
+		end
+	end
+	api.nvim_set_current_win(base)
+
+	local tree = layout.tree and prune_layout(layout.tree, bufs_by_path)
+	local leaves = {}
+	local focus_win
+
+	-- Split all siblings off the container's window first, then build each
+	-- child in its own window. Explicit modifiers ignore 'splitright' and
+	-- 'splitbelow'.
+	local function build(node, win)
 		if node.type == "leaf" then
 			local buf = bufs_by_path[node.path]
-			if buf then
-				nvim_win_set_buf(win, buf)
-				if node.cursor then
-					local line_count = api.nvim_buf_line_count(buf)
-					local row = math_min(node.cursor[1], line_count)
-					pcall(api.nvim_win_set_cursor, win, { row, node.cursor[2] })
-				end
+			nvim_win_set_buf(win, buf)
+			if node.cursor then
+				local row = math_min(node.cursor[1], api.nvim_buf_line_count(buf))
+				pcall(api.nvim_win_set_cursor, win, { row, node.cursor[2] })
 			end
-		elseif node.type == "row" then
-			for i = 1, #node.children do
-				local child = node.children[i]
-				if i > 1 then
-					vim.cmd.vsplit()
-					vim.cmd.wincmd({ args = { "l" }, count = #node.children - i + 1 })
-				end
-				build(child)
+			leaves[#leaves + 1] = { win, node }
+			if node.focus then
+				focus_win = win
 			end
-			vim.cmd("1wincmd h")
-		elseif node.type == "col" then
-			for i = 1, #node.children do
-				local child = node.children[i]
-				if i > 1 then
-					vim.cmd.split()
-					vim.cmd.wincmd({ args = { "l" }, count = #node.children - i + 1 })
-				end
-				build(child)
-			end
-			vim.cmd.wincmd({ args = { "k" }, count = 1 })
+			return
+		end
+		local split = node.type == "row" and "rightbelow vsplit" or "belowright split"
+		local child_wins = { win }
+		for i = 2, #node.children do
+			api.nvim_set_current_win(child_wins[i - 1])
+			vim.cmd(split)
+			child_wins[i] = nvim_get_current_win()
+		end
+		for i = 1, #node.children do
+			build(node.children[i], child_wins[i])
 		end
 	end
 
 	-- tree is nil when the session was saved without a file window.
-	if layout.tree then
-		build(layout.tree)
+	if tree then
+		build(tree, base)
 	end
-	pcall(vim.cmd, layout.sizes)
+
+	if #leaves > 0 and not leaves[1][2].width then
+		-- Sessions saved before per-window sizes: only valid with the same windows.
+		local function count(node)
+			if node.type == "leaf" then
+				return 1
+			end
+			local n = 0
+			for i = 1, #node.children do
+				n = n + count(node.children[i])
+			end
+			return n
+		end
+		if #leaves == count(layout.tree) then
+			pcall(vim.cmd, layout.sizes)
+		end
+	else
+		for _ = 1, 2 do
+			for i = 1, #leaves do
+				local win, node = leaves[i][1], leaves[i][2]
+				if node.width then
+					pcall(api.nvim_win_set_width, win, node.width)
+					pcall(api.nvim_win_set_height, win, node.height)
+				end
+			end
+		end
+	end
+
+	return focus_win
 end
 
 local function session_json_path(path, name)
@@ -2038,11 +2123,6 @@ function Galfo.restore_session(state)
 	end
 	I.restoring_session = true
 
-	if sidebar.focus then
-		vim.cmd.wincmd("p")
-		vim.cmd.only()
-	end
-
 	-- :cd fires DirChanged; vim.uv.chdir only changes the process directory.
 	pcall(vim.cmd.cd, state.cwd)
 
@@ -2080,15 +2160,19 @@ function Galfo.restore_session(state)
 	end
 
 	init_bufs(bufs)
-	restore_layout(state.layout, bufs_by_path)
+	local focus_win = restore_layout(state.layout, bufs_by_path)
 
-	local wins = api.nvim_list_wins()
-	for i = 1, #wins do
-		local win = wins[i]
-		if api.nvim_win_get_buf(win) == target_buf then
-			api.nvim_set_current_win(win)
-			pcall(api.nvim_win_set_cursor, win, state.cursor)
-			break
+	if focus_win and api.nvim_win_get_buf(focus_win) == target_buf then
+		api.nvim_set_current_win(focus_win)
+	else
+		local wins = api.nvim_list_wins()
+		for i = 1, #wins do
+			local win = wins[i]
+			if api.nvim_win_get_buf(win) == target_buf then
+				api.nvim_set_current_win(win)
+				pcall(api.nvim_win_set_cursor, win, state.cursor)
+				break
+			end
 		end
 	end
 
