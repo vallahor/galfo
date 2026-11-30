@@ -2220,8 +2220,13 @@ function Galfo.load_session(path, name)
 	if not f then
 		return
 	end
-	local state = json_decode(f:read("*a"))
+	local content = f:read("*a")
 	f:close()
+	local ok, state = pcall(json_decode, content)
+	if not ok or type(state) ~= "table" then
+		vim.notify("galfo: invalid session file " .. session_json_path(path, name), vim.log.levels.ERROR)
+		return
+	end
 	return Galfo.restore_session(state)
 end
 
