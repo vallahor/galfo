@@ -830,7 +830,7 @@ end
 
 --- @return integer
 local function get_current_index()
-	return buf_index[viewport.buf] or 1
+	return buf_index[viewport.buf] or math_min(viewport.index or 1, #buf_cache)
 end
 
 ---@type table<integer, string?>
@@ -1176,22 +1176,31 @@ function I.GalfoRender()
 			-- The current buffer can change without BufEnter (noautocmd, or a
 			-- switch inside another autocmd callback), so follow it here.
 			local cur = nvim_get_current_buf()
-			if viewport.buf == cur or buf_index[cur] then
+			local cur_index = buf_index[cur]
+			if cur_index then
 				viewport.buf = cur
-				viewport.index = buf_index[cur]
+				viewport.index = cur_index
+			else
+				-- Not a tab (help, quickfix, ignored...): no tab is focused and the
+				-- last index only anchors the viewport.
+				viewport.buf = cur
+				if unfocus_tab() then
+					viewport_state.tab_width_changed = true
+				end
 			end
 		end
 
-		local current_tab = tabs_cache[viewport.index]
-
-		if current_tab == nil then
-			if #tabs_cache == 0 then
-				viewport.display = viewport.endfix
-			end
+		local n_tabs = #tabs_cache
+		if n_tabs == 0 then
+			viewport.display = viewport.endfix
 			return viewport.display
 		end
+		if not viewport.index or viewport.index > n_tabs then
+			viewport.index = math_min(viewport.index or 1, n_tabs)
+		end
+		local current_tab = tabs_cache[viewport.index]
 
-		if not sidebar.focus and current_tab.visibility ~= STATES.FOCUSED then
+		if not sidebar.focus and buf_index[viewport.buf] and current_tab.visibility ~= STATES.FOCUSED then
 			if focused_buf ~= current_tab.buf and unfocus_tab() then
 				viewport_state.tab_width_changed = true
 			end
@@ -1531,37 +1540,41 @@ function Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_tab_left(force)
-	if not viewport.index then
+	local index = buf_index[nvim_get_current_buf()]
+	if not index then
 		return
 	end
-	local bufnr = buf_cache[viewport.index - 1]
+	local bufnr = buf_cache[index - 1]
 
 	Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_tab_right(force)
-	if not viewport.index then
+	local index = buf_index[nvim_get_current_buf()]
+	if not index then
 		return
 	end
-	local bufnr = buf_cache[viewport.index + 1]
+	local bufnr = buf_cache[index + 1]
 
 	Galfo.close_tab(bufnr, force)
 end
 
 function Galfo.close_all_tab_left(force)
-	if not viewport.index then
+	local index = buf_index[nvim_get_current_buf()]
+	if not index then
 		return
 	end
-	for i = viewport.index - 1, 1, -1 do
+	for i = index - 1, 1, -1 do
 		Galfo.close_tab(buf_cache[i], force)
 	end
 end
 
 function Galfo.close_all_tab_right(force)
-	if not viewport.index then
+	local index = buf_index[nvim_get_current_buf()]
+	if not index then
 		return
 	end
-	for i = #buf_cache, viewport.index + 1, -1 do
+	for i = #buf_cache, index + 1, -1 do
 		Galfo.close_tab(buf_cache[i], force)
 
 		viewport_state.tab_width_changed = true
@@ -2111,7 +2124,7 @@ function Galfo.capture_session()
 	return {
 		lo = viewport.lo,
 		hi = viewport.hi,
-		index = viewport.index,
+		index = buf_index[viewport.buf] or viewport.index,
 		pins = pins,
 		layout = save_layout(),
 		tabs = tabs,
