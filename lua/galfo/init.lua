@@ -789,19 +789,14 @@ local function get_current_index()
 	return buf_index[viewport.buf] or 1
 end
 
-local cached_pad_tab = -1
-local sidebar_spaces_tab = ""
+---@type table<integer, string?>
+local spaces_cache = {}
 
-local cached_pad_left = -1
-local sidebar_spaces_left = ""
-
-local cached_pad_right = -1
-local sidebar_spaces_right = ""
-
-local function make_spaces(cached_pad, str, n)
-	if cached_pad ~= n then
-		cached_pad = n
+local function make_spaces(n)
+	local str = spaces_cache[n]
+	if not str then
 		str = string_rep(" ", n)
+		spaces_cache[n] = str
 	end
 	return str
 end
@@ -834,8 +829,8 @@ local function render_sidebar()
 		sidebar.width = sidebar_width
 		local total_pad = math_max(0, sidebar_width - sidebar.label_width)
 		local pad_left, pad_right = I.sidebar_label_position(total_pad)
-		local spaces_left = make_spaces(cached_pad_left, sidebar_spaces_left, pad_left)
-		local spaces_right = make_spaces(cached_pad_right, sidebar_spaces_right, pad_right)
+		local spaces_left = make_spaces(pad_left)
+		local spaces_right = make_spaces(pad_right)
 		local label = spaces_left .. sidebar.label .. spaces_right
 		local label_width = sidebar.label_width + pad_left + pad_right
 
@@ -1245,7 +1240,7 @@ function I.GalfoRender()
 				end
 				local remaining =
 					math_max(0, width - viewport.left_reserved - viewport.right_reserved - filled_spaces - indicators)
-				pad = make_spaces(cached_pad_tab, sidebar_spaces_tab, remaining)
+				pad = make_spaces(remaining)
 			end
 
 			tabs[#tabs + 1] = pad .. sidebar_str
