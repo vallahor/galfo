@@ -323,7 +323,7 @@ local get_icon_fn = {
 	["mini.icons"] = function(ext)
 		local icon, hl = I.icons.provider.get("extension", ext)
 		local color = nvim_get_hl(0, { name = hl, link = false })
-		return icon, string_format("#%06x", color.fg)
+		return icon, color.fg and string_format("#%06x", color.fg) or nil
 	end,
 	["nvim-web-devicons"] = function(ext)
 		return I.icons.provider.get_icon_color(nil, ext, { default = true })
