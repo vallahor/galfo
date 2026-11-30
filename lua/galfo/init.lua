@@ -1583,8 +1583,13 @@ function Galfo.toggle_pin(bufnr)
 	-- If not do this when pinning the first Scratch buffer
 	-- the next buffer open, opens in that tab.
 	-- Better than spread the logic across autocmds.
-	if bo[bufnr].filetype == "" then
-		bo[bufnr].modified = true
+	if nvim_buf_get_name(bufnr) == "" then
+		if tabs_pin_cache[bufnr] then
+			bo[bufnr].modified = true
+		elseif api.nvim_buf_line_count(bufnr) == 1 and api.nvim_buf_get_lines(bufnr, 0, 1, false)[1] == "" then
+			-- Unpinned and still empty: drop the 'modified' flag set by the pin.
+			bo[bufnr].modified = false
+		end
 	end
 
 	local tab = tabs_cache[index]
