@@ -1928,7 +1928,10 @@ local function restore_layout(layout, bufs_by_path)
 		end
 	end
 
-	build(layout.tree)
+	-- tree is nil when the session was saved without a file window.
+	if layout.tree then
+		build(layout.tree)
+	end
 	pcall(vim.cmd, layout.sizes)
 end
 
