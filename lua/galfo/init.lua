@@ -784,6 +784,26 @@ local function remove_buf_from_tabline(bufnr)
 	end
 end
 
+-- Buffer of the only tab in the FOCUSED state. Every focus change goes
+-- through it, so a missed BufEnter cannot leave two focused tabs.
+---@type integer?
+local focused_buf = nil
+
+---@return boolean width_changed
+local function unfocus_tab()
+	local index = focused_buf and buf_index[focused_buf]
+	focused_buf = nil
+	if not index then
+		return false
+	end
+	local tab = tabs_cache[index]
+	if tab.visibility == STATES.VISIBLE then
+		return false
+	end
+	tab.visibility = STATES.VISIBLE
+	return tab_set_new_display(tab)
+end
+
 --- @return integer
 local function get_current_index()
 	return buf_index[viewport.buf] or 1
@@ -1128,8 +1148,14 @@ function I.GalfoRender()
 		if sidebar.winnr and nvim_get_current_win() == sidebar.winnr then
 			sidebar.focus = true
 			viewport.buf = -1
-		elseif viewport.buf == nvim_get_current_buf() then
-			viewport.index = buf_index[viewport.buf]
+		else
+			-- The current buffer can change without BufEnter (noautocmd, or a
+			-- switch inside another autocmd callback), so follow it here.
+			local cur = nvim_get_current_buf()
+			if viewport.buf == cur or buf_index[cur] then
+				viewport.buf = cur
+				viewport.index = buf_index[cur]
+			end
 		end
 
 		local current_tab = tabs_cache[viewport.index]
@@ -1142,7 +1168,11 @@ function I.GalfoRender()
 		end
 
 		if not sidebar.focus and current_tab.visibility ~= STATES.FOCUSED then
+			if focused_buf ~= current_tab.buf and unfocus_tab() then
+				viewport_state.tab_width_changed = true
+			end
 			current_tab.visibility = STATES.FOCUSED
+			focused_buf = current_tab.buf
 			if tab_set_new_display(current_tab) then
 				viewport_state.tab_width_changed = true
 			end
@@ -1599,17 +1629,10 @@ local function setup_autocmds()
 	api.nvim_create_autocmd({ "BufEnter" }, {
 		callback = function(ev)
 			local buf = ev.buf
-			if viewport.buf ~= buf then
-				local index = buf_index[viewport.buf]
-				if index then
-					local tab = tabs_cache[index]
-					if tab.visibility ~= STATES.VISIBLE then
-						tab.visibility = STATES.VISIBLE
-						tab_set_new_display(tab)
-					end
-				end
-				viewport.buf = buf
+			if focused_buf ~= buf and unfocus_tab() then
+				viewport_state.tab_width_changed = true
 			end
+			viewport.buf = buf
 
 			if sidebar.enabled and sidebar_filetypes[bo[buf].filetype] then
 				sidebar.winnr = nvim_get_current_win()
