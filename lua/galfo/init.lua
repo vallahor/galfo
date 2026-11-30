@@ -740,7 +740,8 @@ local function init_bufs(bufs)
 	end
 end
 
-local function remove_buf_from_tabline(bufnr)
+---@param replace_windows boolean? move windows showing bufnr to a neighbor tab
+local function remove_buf_from_tabline(bufnr, replace_windows)
 	local index = buf_index[bufnr]
 	if not index then
 		return
@@ -769,28 +770,33 @@ local function remove_buf_from_tabline(bufnr)
 		viewport.left_reserved = 0
 	end
 
-	---@type integer
-	local replacement = buf_cache[index] or buf_cache[index - 1]
-	if not replacement then
-		local bufs = nvim_list_bufs()
-		for i = 1, #bufs do
-			local buf = bufs[i]
-			if buf ~= bufnr and bo[buf].buflisted and nvim_buf_is_valid(buf) and nvim_buf_get_name(buf) == "" then
-				replacement = buf
-				break
+	-- Only close_tab moves the windows. On BufDelete Vim already handled them;
+	-- switching a window or creating a buffer there cancels Vim's reuse of an
+	-- empty [No Name] buffer on :edit and leaves orphan [No Name] buffers.
+	local wins = replace_windows and win_findbuf(bufnr) or {}
+	if #wins > 0 then
+		---@type integer
+		local replacement = buf_cache[index] or buf_cache[index - 1]
+		if not replacement then
+			local bufs = nvim_list_bufs()
+			for i = 1, #bufs do
+				local buf = bufs[i]
+				if buf ~= bufnr and bo[buf].buflisted and nvim_buf_is_valid(buf) and nvim_buf_get_name(buf) == "" then
+					replacement = buf
+					break
+				end
+			end
+			if not replacement then
+				replacement = nvim_create_buf(true, false)
 			end
 		end
-		if not replacement then
-			replacement = nvim_create_buf(true, false)
-		end
-	end
 
-	local wins = win_findbuf(bufnr)
-	local cur_win = nvim_get_current_win()
-	for i = 1, #wins do
-		local win = wins[i]
-		nvim_win_set_buf(win, replacement)
-		I.on_buf_replaced(cur_win, win)
+		local cur_win = nvim_get_current_win()
+		for i = 1, #wins do
+			local win = wins[i]
+			nvim_win_set_buf(win, replacement)
+			I.on_buf_replaced(cur_win, win)
+		end
 	end
 	update_buf_cache()
 
@@ -1515,7 +1521,7 @@ function Galfo.close_tab(bufnr, force)
 		return
 	end
 
-	remove_buf_from_tabline(bufnr)
+	remove_buf_from_tabline(bufnr, true)
 
 	if I.should_quit[bo[bufnr].filetype] then
 		vim.cmd.q()
@@ -1644,6 +1650,30 @@ function Galfo.execute_buf_queue()
 	redrawtabline()
 end
 
+local cleanup_scheduled = false
+
+-- Delete [No Name] buffers that are empty, hidden and not pinned. Runs after a
+-- file is shown, so an empty scratch buffer does not stay as an extra tab.
+-- A buffer with text stays, even when Vim does not reuse it.
+local function delete_empty_unnamed()
+	cleanup_scheduled = false
+	for i = #buf_cache, 1, -1 do
+		local buf = buf_cache[i]
+		if
+			buf
+			and not tabs_pin_cache[buf]
+			and nvim_buf_is_valid(buf)
+			and nvim_buf_get_name(buf) == ""
+			and bo[buf].buftype == ""
+			and #win_findbuf(buf) == 0
+			and api.nvim_buf_line_count(buf) == 1
+			and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+		then
+			nvim_buf_delete(buf, { force = true })
+		end
+	end
+end
+
 local function setup_autocmds()
 	-- Queue on BufAdd as well as BufWinEnter. Some pickers (for example fff)
 	-- bulk-open files with bufadd() and never display every added buffer in a
@@ -1664,6 +1694,16 @@ local function setup_autocmds()
 				I.buf_queue[#I.buf_queue + 1] = buf
 				vim.schedule(Galfo.execute_buf_queue)
 			end
+		end,
+	})
+
+	api.nvim_create_autocmd("BufWinEnter", {
+		callback = function(ev)
+			if cleanup_scheduled or bo[ev.buf].buftype ~= "" or nvim_buf_get_name(ev.buf) == "" then
+				return
+			end
+			cleanup_scheduled = true
+			vim.schedule(delete_empty_unnamed)
 		end,
 	})
 
