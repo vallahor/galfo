@@ -1664,6 +1664,17 @@ local function setup_autocmds()
 		end,
 	})
 
+	-- A wiped buffer is gone, even when pinned: drop its tab.
+	api.nvim_create_autocmd("BufWipeout", {
+		callback = function(ev)
+			if not buf_index[ev.buf] then
+				return
+			end
+			tabs_pin_cache[ev.buf] = nil
+			remove_buf_from_tabline(ev.buf)
+		end,
+	})
+
 	api.nvim_create_autocmd("BufDelete", {
 		callback = function(ev)
 			local bufnr = ev.buf
