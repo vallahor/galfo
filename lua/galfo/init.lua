@@ -2099,9 +2099,12 @@ function Galfo.capture_session()
 	for i = 1, #buf_cache do
 		local buf = buf_cache[i]
 		local name = nvim_buf_get_name(buf)
-		tabs[#tabs + 1] = name
-		if tabs_pin_cache[buf] then
-			pins[name] = true
+		-- Unnamed buffers have no file to restore.
+		if name ~= "" then
+			tabs[#tabs + 1] = name
+			if tabs_pin_cache[buf] then
+				pins[name] = true
+			end
 		end
 	end
 
@@ -2181,6 +2184,8 @@ function Galfo.restore_session(state)
 
 	I.restoring_session = false
 	I.buf_queue = {}
+	-- close_all_tabs may have left an empty [No Name] buffer behind.
+	delete_empty_unnamed()
 
 	return missing
 end
