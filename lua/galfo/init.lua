@@ -1495,9 +1495,15 @@ function Galfo.close_tab(bufnr, force)
 	if not force and bo[bufnr].modified then
 		local choice = fn.confirm("Unsaved changes:", "&Save\n&Discard\n&Cancel", 1)
 		if choice == 1 then
-			pcall(nvim_buf_call, bufnr, function()
+			local ok, err = pcall(nvim_buf_call, bufnr, function()
 				vim.cmd.write()
 			end)
+			if not ok then
+				-- Keep the buffer: closing it now would drop the unsaved changes.
+				local msg = tostring(err)
+				vim.notify(msg:match("E%d+:[^\n]*") or msg, vim.log.levels.ERROR)
+				return
+			end
 			Galfo.close_tab(bufnr, true)
 		elseif choice == 2 then
 			Galfo.close_tab(bufnr, true)
