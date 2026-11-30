@@ -372,6 +372,20 @@ local diag_to_state = {
 	[vim.diagnostic.severity.HINT] = STATES.HINT,
 }
 
+---@param old table<integer, integer>?
+---@param new table<integer, integer>
+local function same_diag_counts(old, new)
+	if not old then
+		return next(new) == nil
+	end
+	for severity = 1, 4 do
+		if (old[severity] or 0) ~= (new[severity] or 0) then
+			return false
+		end
+	end
+	return true
+end
+
 local function resolve_severity(diags)
 	if not diags then
 		return 0
@@ -1717,24 +1731,28 @@ local function setup_autocmds()
 					return
 				end
 
-				diag_cache[ev.buf] = diagnostic_count(ev.buf, I.diag_filter)
+				local old_counts = diag_cache[ev.buf]
+				local new_counts = diagnostic_count(ev.buf, I.diag_filter)
+				diag_cache[ev.buf] = new_counts
 
 				---@type Tab
 				local tab = tabs_cache[index]
-				local new_severity = resolve_severity(diag_cache[ev.buf])
-				local old_severity = tab.severity
+				local new_severity = resolve_severity(new_counts)
+				local severity_changed = tab.severity ~= new_severity
+				-- Dynamic components show the counts, so they need a new render
+				-- even when the severity stays the same.
+				local counts_changed = next(I.dynamic.diagnostics) ~= nil
+					and not same_diag_counts(old_counts, new_counts)
 
-				local changed = old_severity ~= new_severity
-
-				if next(I.dynamic.diagnostics) ~= nil then
+				if counts_changed then
+					-- Plain assignment: reading tab.rendered[state] would render the
+					-- state through __index only to drop it.
 					for state in pairs(I.dynamic.diagnostics) do
-						if tab.rendered[state] ~= nil then
-							tab.rendered[state] = nil
-						end
+						tab.rendered[state] = nil
 					end
 				end
 
-				if changed then
+				if severity_changed or counts_changed then
 					tab.severity = new_severity
 					tab_update(tab)
 					local width_changed = tab_set_new_display(tab)
