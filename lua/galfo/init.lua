@@ -2094,13 +2094,11 @@ function Galfo.setup(opts)
 		diagnostics = {},
 	}
 
+	I.on_buf_replaced = config.on_buf_replaced
+
 	init_dynamic(config.dynamic)
 	init_bufs()
 	setup_autocmds()
-
-	if opts and type(opts.on_buf_replaced) == "function" then
-		I.on_buf_replaced = opts.on_buf_replaced
-	end
 end
 
 return Galfo
