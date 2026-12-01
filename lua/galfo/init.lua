@@ -1638,12 +1638,48 @@ function Galfo.focus_by_index(index)
 	nvim_set_current_buf(buf_cache[index])
 end
 
+local cleanup_scheduled = false
+
+-- Delete [No Name] buffers that are empty, hidden and not pinned. Runs after a
+-- file is shown, so an empty scratch buffer does not stay as an extra tab.
+-- A buffer with text stays, even when Vim does not reuse it.
+local function delete_empty_unnamed()
+	if not cleanup_scheduled then
+		return false
+	end
+	cleanup_scheduled = false
+	local deleted = false
+	for i = #buf_cache, 1, -1 do
+		local buf = buf_cache[i]
+		if
+			buf
+			and not tabs_pin_cache[buf]
+			and nvim_buf_is_valid(buf)
+			and nvim_buf_get_name(buf) == ""
+			and bo[buf].buftype == ""
+			and #win_findbuf(buf) == 0
+		then
+			local lines = api.nvim_buf_line_count(buf)
+			if lines == 0 or (lines == 1 and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "") then
+				nvim_buf_delete(buf, { force = true })
+				deleted = true
+			end
+		end
+	end
+	return deleted
+end
+
 function Galfo.execute_buf_queue()
 	if #I.buf_queue == 0 then
 		return
 	end
 	local queue = I.buf_queue
 	I.buf_queue = {}
+	-- Drop hidden empty [No Name] tabs before inserting the new file and
+	-- redrawing, so the tabline replaces [No Name] in place without a flicker.
+	if cleanup_scheduled then
+		delete_empty_unnamed()
+	end
 	for i = 1, #queue do
 		---@type integer
 		local buf = queue[i]
@@ -1661,30 +1697,6 @@ function Galfo.execute_buf_queue()
 		::continue::
 	end
 	redrawtabline()
-end
-
-local cleanup_scheduled = false
-
--- Delete [No Name] buffers that are empty, hidden and not pinned. Runs after a
--- file is shown, so an empty scratch buffer does not stay as an extra tab.
--- A buffer with text stays, even when Vim does not reuse it.
-local function delete_empty_unnamed()
-	cleanup_scheduled = false
-	for i = #buf_cache, 1, -1 do
-		local buf = buf_cache[i]
-		if
-			buf
-			and not tabs_pin_cache[buf]
-			and nvim_buf_is_valid(buf)
-			and nvim_buf_get_name(buf) == ""
-			and bo[buf].buftype == ""
-			and #win_findbuf(buf) == 0
-			and api.nvim_buf_line_count(buf) == 1
-			and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
-		then
-			nvim_buf_delete(buf, { force = true })
-		end
-	end
 end
 
 local function setup_autocmds()
@@ -1705,18 +1717,31 @@ local function setup_autocmds()
 				insert_buf_into_tabline(buf)
 			else
 				I.buf_queue[#I.buf_queue + 1] = buf
-				vim.schedule(Galfo.execute_buf_queue)
+				if #I.buf_queue == 1 then
+					vim.schedule(Galfo.execute_buf_queue)
+				end
 			end
 		end,
 	})
 
 	api.nvim_create_autocmd("BufWinEnter", {
 		callback = function(ev)
-			if cleanup_scheduled or bo[ev.buf].buftype ~= "" or nvim_buf_get_name(ev.buf) == "" then
+			if
+				cleanup_scheduled
+				or not bo[ev.buf].buflisted
+				or bo[ev.buf].buftype ~= ""
+				or nvim_buf_get_name(ev.buf) == ""
+			then
 				return
 			end
 			cleanup_scheduled = true
-			vim.schedule(delete_empty_unnamed)
+			if #I.buf_queue == 0 then
+				vim.schedule(function()
+					if delete_empty_unnamed() then
+						redrawtabline()
+					end
+				end)
+			end
 		end,
 	})
 
