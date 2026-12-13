@@ -45,6 +45,7 @@ local nvim_set_hl = api.nvim_set_hl
 local nvim_list_bufs = api.nvim_list_bufs
 local nvim_win_get_position = api.nvim_win_get_position
 local nvim_get_option_value = api.nvim_get_option_value
+local nvim_win_resize = api.nvim_win_resize
 
 local IS_WINDOWS = fn.has("win32") == 1
 
@@ -2109,8 +2110,12 @@ local function restore_layout(layout, bufs_by_path)
 			for i = 1, #leaves do
 				local win, node = leaves[i][1], leaves[i][2]
 				if node.width then
-					pcall(api.nvim_win_set_width, win, node.width)
-					pcall(api.nvim_win_set_height, win, node.height)
+					if nvim_win_resize then
+						pcall(nvim_win_resize, win, node.width, node.height or -1)
+					else
+						pcall(api.nvim_win_set_width, win, node.width)
+						pcall(api.nvim_win_set_height, win, node.height)
+					end
 				end
 			end
 		end
