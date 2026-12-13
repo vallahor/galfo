@@ -1044,7 +1044,12 @@ local function handle_index_before(width)
 	else
 		local indicator = viewport.truncate_left_width + viewport.truncate_right_width
 		viewport.hi, right_remaining = get_viewport_hi(viewport.lo, width - indicator)
-		right_remaining = right_remaining + indicator
+		if viewport.hi == #tabs_cache then
+			viewport.lo, left_remaining = compute_left_remain_from_end(width)
+			right_remaining = 0
+		else
+			right_remaining = right_remaining + indicator
+		end
 	end
 	viewport.left_reserved = 0
 
@@ -1060,7 +1065,12 @@ local function handle_index_after(width)
 	else
 		local indicator = viewport.truncate_left_width + viewport.truncate_right_width
 		viewport.lo, left_remaining = get_viewport_lo(viewport.hi, width - indicator)
-		left_remaining = left_remaining + indicator
+		if viewport.lo == 1 then
+			viewport.hi, right_remaining = compute_right_remain_from_start(width)
+			left_remaining = 0
+		else
+			left_remaining = left_remaining + indicator
+		end
 	end
 	viewport.right_reserved = 0
 
