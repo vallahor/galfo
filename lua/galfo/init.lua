@@ -48,6 +48,7 @@ local nvim_get_option_value = api.nvim_get_option_value
 local nvim_win_resize = api.nvim_win_resize
 
 local IS_WINDOWS = fn.has("win32") == 1
+local HAS_HL_STACK = fn.has("nvim-0.12") == 1
 
 local STATES = {
 	VISIBLE = lshift(1, 0),
@@ -323,10 +324,16 @@ end
 local get_icon_fn = {
 	["mini.icons"] = function(ext)
 		local icon, hl = I.icons.provider.get("extension", ext)
+		if HAS_HL_STACK then
+			return icon, hl
+		end
 		local color = nvim_get_hl(0, { name = hl, link = false })
 		return icon, color.fg and string_format("#%06x", color.fg) or nil
 	end,
 	["nvim-web-devicons"] = function(ext)
+		if HAS_HL_STACK and I.icons.provider.get_icon then
+			return I.icons.provider.get_icon(nil, ext, { default = true })
+		end
 		return I.icons.provider.get_icon_color(nil, ext, { default = true })
 	end,
 }
@@ -458,10 +465,17 @@ local function tab_resolve_state(tab, state)
 	for i = 1, #I.tabs do
 		local comp = I.tabs[i]
 		local hl = comp.highlights and resolve_hl(comp.highlights, state) or resolve_hl(I.base_highlights, state)
+		local hl_prefix
 
 		local text
 		if comp.icon and tab.icon then
-			hl = comp.highlights and hl or Galfo.derive_hl(hl, { fg = tab.icon.color })
+			if not comp.highlights and tab.icon.color and tab.icon.color ~= "" then
+				if HAS_HL_STACK and tab.icon.color:byte(1) ~= 35 then
+					hl_prefix = "%#" .. hl .. "#%$" .. tab.icon.color .. "$"
+				else
+					hl = Galfo.derive_hl(hl, { fg = tab.icon.color })
+				end
+			end
 			text = comp.icon(tab.icon.str, tab_state)
 			comp.is_icon = true
 		elseif comp.icon_custom then
@@ -477,6 +491,8 @@ local function tab_resolve_state(tab, state)
 			goto continue
 		end
 
+		hl_prefix = hl_prefix or ("%#" .. hl .. "#")
+
 		local text_width = nvim_strwidth(text)
 		tab_width = tab_width + text_width
 
@@ -484,11 +500,11 @@ local function tab_resolve_state(tab, state)
 			local on_click_str = component_on_click(tab.buf, i, text)
 			click_components_handlers[tab.buf] = click_components_handlers[tab.buf] or {}
 			click_components_handlers[tab.buf][i] = comp.on_click
-			display[#display + 1] = "%#" .. hl .. "#" .. on_click_str
+			display[#display + 1] = hl_prefix .. on_click_str
 			components[#components + 1] = {
 				text = text,
 				text_width = text_width,
-				hl = hl,
+				hl = hl_prefix,
 				is_icon = comp.is_icon or false,
 				on_click = on_click_str,
 			}
@@ -496,11 +512,11 @@ local function tab_resolve_state(tab, state)
 		end
 
 		if text then
-			display[#display + 1] = "%#" .. hl .. "#" .. text
+			display[#display + 1] = hl_prefix .. text
 			components[#components + 1] = {
 				text = text,
 				text_width = text_width,
-				hl = hl,
+				hl = hl_prefix,
 				is_icon = comp.is_icon or false,
 			}
 		end
@@ -558,15 +574,13 @@ local function tab_partial_left(tab, width, state)
 			---@cast remaining integer
 			if remaining > 0 then
 				local part = strcharpart(component.text, component.text_width - remaining)
-				partial_left[#partial_left + 1] = "%#"
-					.. component.hl
-					.. "#"
+				partial_left[#partial_left + 1] = component.hl
 					.. (component.on_click and component_on_click(tab.buf, i, part) or part)
 			end
 			break
 		end
 		w = w + component.text_width
-		partial_left[#partial_left + 1] = "%#" .. component.hl .. "#" .. (component.on_click or component.text)
+		partial_left[#partial_left + 1] = component.hl .. (component.on_click or component.text)
 	end
 
 	local n = #partial_left
@@ -598,9 +612,7 @@ local function tab_partial_right(tab, width)
 				else
 					local text = component.text
 					local part = strcharpart(text, 0, remaining, 1)
-					partial_right[#partial_right + 1] = "%#"
-						.. component.hl
-						.. "#"
+					partial_right[#partial_right + 1] = component.hl
 						.. (component.on_click and component_on_click(tab.buf, i, part) or part)
 				end
 				w = w + remaining
@@ -608,7 +620,7 @@ local function tab_partial_right(tab, width)
 			break
 		end
 		w = w + component.text_width
-		partial_right[#partial_right + 1] = "%#" .. component.hl .. "#" .. (component.on_click or component.text)
+		partial_right[#partial_right + 1] = component.hl .. (component.on_click or component.text)
 	end
 	local pad = string_rep(" ", math_max(0, width - w))
 	partial_right[#partial_right + 1] = pad
