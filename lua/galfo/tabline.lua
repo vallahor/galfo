@@ -57,8 +57,27 @@ local function mark_dirty(lo, hi)
 end
 M.mark_dirty = mark_dirty
 
---- Rerender the pending dirty range.
----@return boolean rerendered
+--- Refresh every stale tab (off screen when the dirty range was flushed).
+local refresh_scheduled = false
+local function refresh_stale()
+	refresh_scheduled = false
+	local changed = false
+	for i = 1, #tabs_cache do
+		local tab = tabs_cache[i]
+		if tab.stale and Tab.set_display(tab) then
+			changed = true
+		end
+	end
+	if changed then
+		viewport_state.tab_width_changed = true
+		redrawtabline()
+	end
+end
+
+--- Mark the pending dirty range stale. The render refreshes the tabs on
+--- screen right away and the rest is refreshed once on the next tick, so a
+--- burst of moves/closes rerenders the off-screen tabs only once.
+---@return boolean marked
 function M.flush_dirty()
 	local lo = S.dirty_lo
 	if not lo then
@@ -68,8 +87,11 @@ function M.flush_dirty()
 	S.dirty_lo = nil
 	S.dirty_hi = 0
 	for i = lo, hi do
-		Tab.rerender(tabs_cache[i])
-		Tab.set_display(tabs_cache[i])
+		Tab.mark_stale(tabs_cache[i])
+	end
+	if lo <= hi and not refresh_scheduled then
+		refresh_scheduled = true
+		vim.schedule(refresh_stale)
 	end
 	return lo <= hi
 end

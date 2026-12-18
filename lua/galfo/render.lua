@@ -369,6 +369,17 @@ local function right_sidebar_pad(width, filled)
 	return S.spaces(math_max(0, width - viewport.left_reserved - viewport.right_reserved - filled - indicators))
 end
 
+---@return boolean width_changed
+local function refresh_stale_range(lo, hi)
+	local changed = false
+	for i = math_max(lo, 1), math_min(hi, #tabs_cache) do
+		local tab = tabs_cache[i]
+		if tab.stale and Tab.set_display(tab) then
+			changed = true
+		end
+	end
+	return changed
+end
 -- Reused between renders to avoid a new table per redraw.
 local parts = {}
 
@@ -397,6 +408,9 @@ function M.render()
 		viewport.index = math_min(viewport.index or 1, n_tabs)
 	end
 	local current_tab = tabs_cache[viewport.index]
+	if current_tab.stale and Tab.set_display(current_tab) then
+		viewport_state.tab_width_changed = true
+	end
 
 	if not sidebar.focus and buf_index[viewport.buf] and current_tab.visibility ~= STATES.FOCUSED then
 		if S.focused_buf ~= current_tab.buf and tabline.unfocus() then
@@ -415,6 +429,16 @@ function M.render()
 		viewport_state.simple_redraw = false
 	else
 		layout(current_tab, width)
+		-- Stale tabs keep their old width until refreshed: refresh the ones on
+		-- screen and the neighbors that bound the viewport, and lay out again
+		-- while a width changes.
+		for _ = 1, 16 do
+			if not refresh_stale_range(viewport.lo - 1, viewport.hi + 1) then
+				break
+			end
+			viewport_state.tab_width_changed = true
+			layout(current_tab, width)
+		end
 	end
 
 	local sidebar_str = ""

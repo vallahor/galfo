@@ -56,7 +56,7 @@ local function resolve_hl(hls, state)
 		local diag = hls.diagnostics and (is_error and hls.diagnostics.error or hls.diagnostics.warn)
 		local variant = diag and (focused and diag.focused or diag.visible)
 		if variant then
-			if modified and variant.modified then
+			if modified and variant.modified and variant.modified ~= "" then
 				return variant.modified
 			end
 			if variant.default then
@@ -69,7 +69,7 @@ local function resolve_hl(hls, state)
 	if not bucket then
 		return ""
 	end
-	if modified and bucket.modified then
+	if modified and bucket.modified and bucket.modified ~= "" then
 		return bucket.modified
 	end
 	return bucket.default or ""
@@ -221,6 +221,13 @@ function M.rerender(tab)
 	tab.rendered = new_rendered(tab)
 end
 
+--- Drop every cached render but keep the current display and width until
+--- `set_display` runs (the render loop refreshes stale tabs on screen).
+function M.mark_stale(tab)
+	tab.rendered = new_rendered(tab)
+	tab.stale = true
+end
+
 --- Drop the cached renders of the given states (keys of `states`).
 function M.invalidate_states(tab, states)
 	local rendered = tab.rendered
@@ -235,6 +242,7 @@ function M.set_display(tab)
 	local rendered = tab.rendered[tab.visibility + tab.modified + tab.severity]
 	---@cast rendered Rendered
 
+	tab.stale = nil
 	tab.display = rendered.display
 	tab.width = rendered.width
 	viewport.total_tabs_width = viewport.total_tabs_width + tab.width - old_width
