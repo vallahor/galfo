@@ -384,6 +384,9 @@ function M.render()
 	end
 
 	sync_focus()
+	if tabline.flush_dirty() then
+		viewport_state.tab_width_changed = true
+	end
 
 	local n_tabs = #tabs_cache
 	if n_tabs == 0 then

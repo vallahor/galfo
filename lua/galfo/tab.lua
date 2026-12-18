@@ -75,6 +75,26 @@ local function resolve_hl(hls, state)
 	return bucket.default or ""
 end
 
+-- Display widths of component texts: most are static or repeat between
+-- renders, and nvim_strwidth is an API call.
+---@type table<string, integer>
+local width_cache = {}
+local width_cache_size = 0
+
+local function strwidth(text)
+	local w = width_cache[text]
+	if not w then
+		w = nvim_strwidth(text)
+		if width_cache_size >= 4096 then
+			width_cache = {}
+			width_cache_size = 0
+		end
+		width_cache[text] = w
+		width_cache_size = width_cache_size + 1
+	end
+	return w
+end
+
 ---@return Rendered
 local function render_state(tab, state)
 	local tab_state = {
@@ -124,7 +144,7 @@ local function render_state(tab, state)
 
 		if text then
 			hl_prefix = hl_prefix or ("%#" .. group .. "#")
-			local text_width = nvim_strwidth(text)
+			local text_width = strwidth(text)
 			tab_width = tab_width + text_width
 
 			local component = {
@@ -193,22 +213,20 @@ function M.build(buf, dir, tail, ext)
 	return tab
 end
 
---- Render (and cache) both visibility states for the current flags.
-function M.update(tab)
-	local flags = tab.modified + tab.severity
-	local _ = tab.rendered[STATES.VISIBLE + flags]
-	local _ = tab.rendered[STATES.FOCUSED + flags]
-end
+-- States are rendered lazily through `rendered_mt` when first read, so a tab
+-- that is never focused never renders its focused state.
 
 --- Drop every cached render.
 function M.rerender(tab)
 	tab.rendered = new_rendered(tab)
-	M.update(tab)
 end
 
---- Drop one cached render state.
-function M.invalidate(tab, state)
-	tab.rendered[state] = nil
+--- Drop the cached renders of the given states (keys of `states`).
+function M.invalidate_states(tab, states)
+	local rendered = tab.rendered
+	for state in pairs(states) do
+		rendered[state] = nil
+	end
 end
 
 ---@return boolean width_changed

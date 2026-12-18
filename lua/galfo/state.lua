@@ -149,6 +149,10 @@ S.click_tab_handlers = {}
 S.focused_buf = nil
 
 S.cleanup_scheduled = false
+-- Tabs whose index changed and still show the old one (see tabline.mark_dirty).
+---@type integer?
+S.dirty_lo = nil
+S.dirty_hi = 0
 
 function S.clear(t)
 	for k in pairs(t) do

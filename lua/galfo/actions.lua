@@ -113,12 +113,10 @@ local function swap(i, j)
 	redrawtabline()
 end
 
---- Move the current tab to `to`, rerendering the shifted tabs.
+--- Move the current tab to `to` (the shifted tabs rerender on the next render).
 local function move_current(to)
-	local i = current_index()
-	tabline.move(i, to)
+	tabline.move(current_index(), to)
 	if I.dynamic.index then
-		tabline.rerender_range(i, to)
 		viewport_state.tab_width_changed = true
 	end
 	redrawtabline()

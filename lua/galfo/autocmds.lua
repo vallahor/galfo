@@ -220,9 +220,7 @@ local function setup_diagnostics()
 
 			if counts_changed then
 				-- Invalidate without reading: reading would render the state only to drop it.
-				for state in pairs(dynamic) do
-					Tab.invalidate(tab, state)
-				end
+				Tab.invalidate_states(tab, dynamic)
 			end
 
 			if not (severity_changed or counts_changed) then
@@ -230,7 +228,6 @@ local function setup_diagnostics()
 			end
 
 			tab.severity = new_severity
-			Tab.update(tab)
 			local width_changed = Tab.set_display(tab)
 
 			if tabline.redraw_tab(index, width_changed) then

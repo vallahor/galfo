@@ -36,18 +36,43 @@ local repeated_names = S.repeated_names
 
 local M = {}
 
---- Rebuild the bufnr -> index map and the total width after the order changed.
---- Removed buffers clear their own entry, so the map is updated in place.
-local function update_buf_cache()
-	local total = 0
-	for i = 1, #buf_cache do
+--- Update the bufnr -> index map for the positions `from`..`to` (default: to
+--- the end). Removed buffers clear their own entry. The total width is kept
+--- up to date by `Tab.set_display` and by `remove`/`rename`.
+local function reindex(from, to)
+	for i = from, to or #buf_cache do
 		buf_index[buf_cache[i]] = i
-		total = total + tabs_cache[i].width
 	end
-	viewport.total_tabs_width = total
 	viewport_state.updated = true
 end
-M.update_buf_cache = update_buf_cache
+
+--- Rerender the tabs `lo`..`hi` on the next render (their index changed).
+--- Pending ranges merge, and the next render clamps them to the tab count.
+local function mark_dirty(lo, hi)
+	if lo > hi then
+		return
+	end
+	S.dirty_lo = S.dirty_lo and math_min(S.dirty_lo, lo) or lo
+	S.dirty_hi = math_max(S.dirty_hi, hi)
+end
+M.mark_dirty = mark_dirty
+
+--- Rerender the pending dirty range.
+---@return boolean rerendered
+function M.flush_dirty()
+	local lo = S.dirty_lo
+	if not lo then
+		return false
+	end
+	local hi = math_min(S.dirty_hi, #tabs_cache)
+	S.dirty_lo = nil
+	S.dirty_hi = 0
+	for i = lo, hi do
+		Tab.rerender(tabs_cache[i])
+		Tab.set_display(tabs_cache[i])
+	end
+	return lo <= hi
+end
 
 local function refresh_others(entry, buf)
 	for b in pairs(entry.bufs) do
@@ -102,11 +127,11 @@ function M.rename(buf)
 		repeated_names_remove(buf, tail)
 		repeated_names_insert(buf, new_tail)
 	end
+	viewport.total_tabs_width = viewport.total_tabs_width - old_tab.width
 	local tab = Tab.build(buf, dir, new_tail, ext)
-	Tab.update(tab)
 	Tab.set_display(tab)
 	tabs_cache[index] = tab
-	update_buf_cache()
+	viewport_state.updated = true
 end
 
 function M.insert(buf)
@@ -115,12 +140,11 @@ function M.insert(buf)
 		repeated_names_insert(buf, tail)
 	end
 	local tab = Tab.build(buf, dir, tail, ext)
-	Tab.update(tab)
 	Tab.set_display(tab)
 	buf_cache[#buf_cache + 1] = buf
 	tabs_cache[#tabs_cache + 1] = tab
 	viewport_state.tab_width_changed = true
-	update_buf_cache()
+	reindex(#buf_cache)
 end
 
 function M.init_bufs(bufs)
@@ -138,20 +162,15 @@ function M.init_bufs(bufs)
 	end
 end
 
---- Rerender the tabs from `from` to `to` (the index changed).
-function M.rerender_range(from, to)
-	local step = from <= to and 1 or -1
-	for i = from, to, step do
-		Tab.rerender(tabs_cache[i])
-		Tab.set_display(tabs_cache[i])
-	end
-end
-
 --- Move the tab at `from` to `to`, shifting the tabs in between.
 function M.move(from, to)
 	table_insert(buf_cache, to, table_remove(buf_cache, from))
 	table_insert(tabs_cache, to, table_remove(tabs_cache, from))
-	update_buf_cache()
+	local lo, hi = math_min(from, to), math_max(from, to)
+	reindex(lo, hi)
+	if I.dynamic.index then
+		mark_dirty(lo, hi)
+	end
 end
 
 ---@param replace_windows boolean? move windows showing bufnr to a neighbor tab
@@ -169,6 +188,7 @@ function M.remove(bufnr, replace_windows)
 
 	table_remove(tabs_cache, index)
 	table_remove(buf_cache, index)
+	viewport.total_tabs_width = viewport.total_tabs_width - tab.width
 
 	buf_index[bufnr] = nil
 	diag_cache[bufnr] = nil
@@ -216,10 +236,10 @@ function M.remove(bufnr, replace_windows)
 			I.on_buf_replaced(cur_win, win)
 		end
 	end
-	update_buf_cache()
+	reindex(index)
 
-	if I.dynamic.index and index <= #tabs_cache then
-		M.rerender_range(index, #tabs_cache)
+	if I.dynamic.index then
+		mark_dirty(index, #tabs_cache)
 	end
 end
 
