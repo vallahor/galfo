@@ -1,0 +1,319 @@
+-- The ordered list of tabs: insert, remove, rename and focus bookkeeping.
+local S = require("galfo.state")
+local Tab = require("galfo.tab")
+local icons = require("galfo.icons")
+
+local api = vim.api
+local nvim_buf_get_name = api.nvim_buf_get_name
+local nvim_buf_is_valid = api.nvim_buf_is_valid
+local nvim_buf_delete = api.nvim_buf_delete
+local nvim_buf_line_count = api.nvim_buf_line_count
+local nvim_buf_get_lines = api.nvim_buf_get_lines
+local nvim_create_buf = api.nvim_create_buf
+local nvim_get_current_buf = api.nvim_get_current_buf
+local nvim_get_current_win = api.nvim_get_current_win
+local nvim_list_bufs = api.nvim_list_bufs
+local nvim_win_set_buf = api.nvim_win_set_buf
+local win_findbuf = vim.fn.win_findbuf
+local redrawtabline = vim.cmd.redrawtabline
+
+local math_min = math.min
+local math_max = math.max
+local table_insert = table.insert
+local table_remove = table.remove
+
+local bufopt = S.bufopt
+local STATES = S.STATES
+local I = S.opts
+local viewport = S.viewport
+local viewport_state = S.viewport_state
+local buf_cache = S.buf_cache
+local tabs_cache = S.tabs_cache
+local buf_index = S.buf_index
+local pins = S.pins
+local diag_cache = S.diag_cache
+local repeated_names = S.repeated_names
+
+local M = {}
+
+--- Rebuild the bufnr -> index map and the total width after the order changed.
+--- Removed buffers clear their own entry, so the map is updated in place.
+local function update_buf_cache()
+	local total = 0
+	for i = 1, #buf_cache do
+		buf_index[buf_cache[i]] = i
+		total = total + tabs_cache[i].width
+	end
+	viewport.total_tabs_width = total
+	viewport_state.updated = true
+end
+M.update_buf_cache = update_buf_cache
+
+local function refresh_others(entry, buf)
+	for b in pairs(entry.bufs) do
+		if b ~= buf then
+			Tab.refresh(buf_index[b])
+		end
+	end
+end
+
+local function repeated_names_remove(buf, tail)
+	local entry = repeated_names[tail]
+	if not entry then
+		return
+	end
+	entry.bufs[buf] = nil
+	entry.count = entry.count - 1
+	if entry.count == 0 then
+		repeated_names[tail] = nil
+	else
+		refresh_others(entry, buf)
+	end
+end
+
+local function repeated_names_insert(buf, tail)
+	local entry = repeated_names[tail]
+	if not entry then
+		entry = { count = 0, bufs = {} }
+		repeated_names[tail] = entry
+	end
+	if not entry.bufs[buf] then
+		entry.bufs[buf] = true
+		entry.count = entry.count + 1
+		if entry.count > 1 then
+			refresh_others(entry, buf)
+		end
+	end
+end
+
+--- Rebuild the tab of `buf` after its name changed.
+function M.rename(buf)
+	local index = buf_index[buf]
+	if not index then
+		return
+	end
+	local old_tab = tabs_cache[index]
+	if old_tab.icon then
+		icons.release(old_tab.ext)
+	end
+	local tail = old_tab.tail
+	local dir, new_tail, ext = I.resolve_buf_name(buf)
+	if not I.always_show_path and tail ~= new_tail then
+		repeated_names_remove(buf, tail)
+		repeated_names_insert(buf, new_tail)
+	end
+	local tab = Tab.build(buf, dir, new_tail, ext)
+	Tab.update(tab)
+	Tab.set_display(tab)
+	tabs_cache[index] = tab
+	update_buf_cache()
+end
+
+function M.insert(buf)
+	local dir, tail, ext = I.resolve_buf_name(buf)
+	if not I.always_show_path then
+		repeated_names_insert(buf, tail)
+	end
+	local tab = Tab.build(buf, dir, tail, ext)
+	Tab.update(tab)
+	Tab.set_display(tab)
+	buf_cache[#buf_cache + 1] = buf
+	tabs_cache[#tabs_cache + 1] = tab
+	viewport_state.tab_width_changed = true
+	update_buf_cache()
+end
+
+function M.init_bufs(bufs)
+	bufs = bufs or nvim_list_bufs()
+	for i = 1, #bufs do
+		local buf = bufs[i]
+		if bufopt(buf, "buflisted") and nvim_buf_is_valid(buf) and not buf_index[buf] then
+			M.insert(buf)
+		end
+	end
+
+	local current_buf = nvim_get_current_buf()
+	if buf_index[current_buf] then
+		viewport.buf = current_buf
+	end
+end
+
+--- Rerender the tabs from `from` to `to` (the index changed).
+function M.rerender_range(from, to)
+	local step = from <= to and 1 or -1
+	for i = from, to, step do
+		Tab.rerender(tabs_cache[i])
+		Tab.set_display(tabs_cache[i])
+	end
+end
+
+--- Move the tab at `from` to `to`, shifting the tabs in between.
+function M.move(from, to)
+	table_insert(buf_cache, to, table_remove(buf_cache, from))
+	table_insert(tabs_cache, to, table_remove(tabs_cache, from))
+	update_buf_cache()
+end
+
+---@param replace_windows boolean? move windows showing bufnr to a neighbor tab
+function M.remove(bufnr, replace_windows)
+	local index = buf_index[bufnr]
+	if not index then
+		return
+	end
+
+	local tab = tabs_cache[index]
+	if tab.icon then
+		icons.release(tab.ext)
+	end
+	repeated_names_remove(bufnr, tab.tail)
+
+	table_remove(tabs_cache, index)
+	table_remove(buf_cache, index)
+
+	buf_index[bufnr] = nil
+	diag_cache[bufnr] = nil
+	pins[bufnr] = nil
+	S.click_tab_handlers[bufnr] = nil
+	S.click_components_handlers[bufnr] = nil
+
+	viewport_state.tab_width_changed = true
+
+	if index == viewport.lo - 1 then
+		viewport.lo = math_max(1, viewport.lo - 1)
+		viewport.left_reserved = 0
+	end
+
+	-- Only close_tab moves the windows. On BufDelete Vim already handled them;
+	-- switching a window or creating a buffer there cancels Vim's reuse of an
+	-- empty [No Name] buffer on :edit and leaves orphan [No Name] buffers.
+	local wins = replace_windows and win_findbuf(bufnr) or {}
+	if #wins > 0 then
+		---@type integer
+		local replacement = buf_cache[index] or buf_cache[index - 1]
+		if not replacement then
+			local bufs = nvim_list_bufs()
+			for i = 1, #bufs do
+				local buf = bufs[i]
+				if
+					buf ~= bufnr
+					and bufopt(buf, "buflisted")
+					and nvim_buf_is_valid(buf)
+					and nvim_buf_get_name(buf) == ""
+				then
+					replacement = buf
+					break
+				end
+			end
+			if not replacement then
+				replacement = nvim_create_buf(true, false)
+			end
+		end
+
+		local cur_win = nvim_get_current_win()
+		for i = 1, #wins do
+			local win = wins[i]
+			nvim_win_set_buf(win, replacement)
+			I.on_buf_replaced(cur_win, win)
+		end
+	end
+	update_buf_cache()
+
+	if I.dynamic.index and index <= #tabs_cache then
+		M.rerender_range(index, #tabs_cache)
+	end
+end
+
+---@return boolean width_changed
+function M.unfocus()
+	local index = S.focused_buf and buf_index[S.focused_buf]
+	S.focused_buf = nil
+	if not index then
+		return false
+	end
+	local tab = tabs_cache[index]
+	if tab.visibility == STATES.VISIBLE then
+		return false
+	end
+	tab.visibility = STATES.VISIBLE
+	return Tab.set_display(tab)
+end
+
+---@return integer
+function M.current_index()
+	return buf_index[viewport.buf] or math_min(viewport.index or 1, #buf_cache)
+end
+
+--- Mark a visible tab for redraw after its render changed.
+function M.redraw_tab(index, width_changed)
+	if viewport.lo <= index and index <= viewport.hi then
+		if width_changed then
+			viewport_state.tab_width_changed = true
+		else
+			viewport_state.simple_redraw = true
+		end
+		redrawtabline()
+		return true
+	end
+	return false
+end
+
+local function is_empty(buf)
+	local lines = nvim_buf_line_count(buf)
+	return lines == 0 or (lines == 1 and nvim_buf_get_lines(buf, 0, 1, false)[1] == "")
+end
+M.is_empty = is_empty
+
+-- Delete [No Name] buffers that are empty, hidden and not pinned. Runs after a
+-- file is shown, so an empty scratch buffer does not stay as an extra tab.
+-- A buffer with text stays, even when Vim does not reuse it.
+function M.delete_empty_unnamed()
+	if not S.cleanup_scheduled then
+		return false
+	end
+	S.cleanup_scheduled = false
+	local deleted = false
+	for i = #buf_cache, 1, -1 do
+		local buf = buf_cache[i]
+		if
+			buf
+			and not pins[buf]
+			and nvim_buf_is_valid(buf)
+			and nvim_buf_get_name(buf) == ""
+			and bufopt(buf, "buftype") == ""
+			and #win_findbuf(buf) == 0
+			and is_empty(buf)
+		then
+			nvim_buf_delete(buf, { force = true })
+			deleted = true
+		end
+	end
+	return deleted
+end
+
+function M.execute_buf_queue()
+	local queue = I.buf_queue
+	if #queue == 0 then
+		return
+	end
+	I.buf_queue = {}
+	-- Drop hidden empty [No Name] tabs before inserting the new file and
+	-- redrawing, so the tabline replaces [No Name] in place without a flicker.
+	M.delete_empty_unnamed()
+	local ignore = I.ignore
+	for i = 1, #queue do
+		local buf = queue[i]
+		if
+			nvim_buf_is_valid(buf)
+			and not buf_index[buf]
+			and bufopt(buf, "buflisted")
+			and not ignore.buftypes[bufopt(buf, "buftype")]
+			and not ignore.filetypes[bufopt(buf, "filetype")]
+			and not ignore.bufnames[nvim_buf_get_name(buf)]
+		then
+			M.insert(buf)
+		end
+	end
+	redrawtabline()
+end
+
+return M
