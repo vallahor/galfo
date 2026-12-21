@@ -9,7 +9,6 @@ local band, bor, lshift = bit.band, bit.bor, bit.lshift
 local nvim_strwidth = vim.api.nvim_strwidth
 local strcharpart = vim.fn.strcharpart
 
-local string_rep = string.rep
 local string_byte = string.byte
 local math_max = math.max
 local math_floor = math.floor
@@ -24,8 +23,17 @@ local buf_index = S.buf_index
 local pins = S.pins
 local diag_cache = S.diag_cache
 local repeated_names = S.repeated_names
-local click_tab_handlers = S.click_tab_handlers
-local click_components_handlers = S.click_components_handlers
+local spaces = S.spaces
+
+local HL_MASK = STATES.FOCUSED + STATES.MODIFIED + STATES.ERROR + STATES.WARN
+local EMPTY_DIAGS = {}
+
+local KIND_ICON = 1
+local KIND_ICON_CUSTOM = 2
+local KIND_STATIC = 3
+local KIND_TEXT = 4
+
+local compiled_comps = {}
 
 local M = {}
 
@@ -46,7 +54,7 @@ local function is_repeated_name(tail)
 	return entry and entry.count > 1 and tail ~= ""
 end
 
-local function resolve_hl(hls, state)
+local function resolve_hl(hls, state, base_highlights)
 	local focused = band(state, STATES.FOCUSED) ~= 0
 	local modified = band(state, STATES.MODIFIED) ~= 0
 	local is_error = band(state, STATES.ERROR) ~= 0
@@ -65,7 +73,7 @@ local function resolve_hl(hls, state)
 		end
 	end
 
-	local bucket = focused and (hls.focused or I.base_highlights.focused) or (hls.visible or I.base_highlights.visible)
+	local bucket = focused and (hls.focused or base_highlights.focused) or (hls.visible or base_highlights.visible)
 	if not bucket then
 		return ""
 	end
@@ -95,86 +103,194 @@ local function strwidth(text)
 	return w
 end
 
----@return Rendered
-local function render_state(tab, state)
-	local tab_state = {
+--- Precompile component metadata and highlight lookup tables once on setup.
+function M.setup(tabs, base_highlights)
+	compiled_comps = {}
+	for i = 1, #tabs do
+		local comp = tabs[i]
+		local kind, fn, is_icon, static_width
+		if comp.icon then
+			kind = KIND_ICON
+			fn = comp.icon
+			is_icon = true
+		elseif comp.icon_custom then
+			kind = KIND_ICON_CUSTOM
+			fn = comp.icon_custom
+			is_icon = true
+		elseif comp.static then
+			kind = KIND_STATIC
+			fn = comp.static
+			is_icon = false
+			static_width = strwidth(comp.static)
+		elseif comp.text then
+			kind = KIND_TEXT
+			fn = comp.text
+			is_icon = false
+		end
+
+		local hls = comp.highlights or base_highlights
+		local hl_group = {}
+		local hl_prefix = {}
+		for f = 0, 1 do
+			for m = 0, 1 do
+				for e = 0, 1 do
+					for w = 0, 1 do
+						local key = f * STATES.FOCUSED + m * STATES.MODIFIED + e * STATES.ERROR + w * STATES.WARN
+						local group = resolve_hl(hls, key, base_highlights)
+						hl_group[key] = group
+						hl_prefix[key] = "%#" .. group .. "#"
+					end
+				end
+			end
+		end
+
+		compiled_comps[i] = {
+			kind = kind,
+			fn = fn,
+			is_icon = is_icon,
+			static_width = static_width,
+			has_custom_hl = comp.highlights ~= nil,
+			has_on_click = comp.on_click ~= nil,
+			hl_group = hl_group,
+			hl_prefix = hl_prefix,
+		}
+	end
+end
+
+local function make_tab_state(tab, state)
+	return {
 		name = tab.tail,
 		index = buf_index[tab.buf] or #tabs_cache + 1,
 		path = tab.path,
 		is_focused = band(state, STATES.FOCUSED) ~= 0,
 		is_modified = band(state, STATES.MODIFIED) ~= 0,
 		is_pinned = pins[tab.buf] ~= nil,
-		diagnostics = diag_cache[tab.buf] or {},
+		diagnostics = diag_cache[tab.buf] or EMPTY_DIAGS,
 	}
+end
 
-	-- register in the handlers the `tab.on_click` with the current buf
-	click_tab_handlers[tab.buf] = I.tab.on_click
-
-	-- init the tab with `tab.on_click`
-	local display = { tab_on_click(tab.buf) }
-	local tab_width = 0
-	local components = {}
-	local comps = I.tabs
-
-	for i = 1, #comps do
-		local comp = comps[i]
-		local group = resolve_hl(comp.highlights or I.base_highlights, state)
-		local hl_prefix
-
-		local text
-		if comp.icon and tab.icon then
-			local color = tab.icon.color
-			if not comp.highlights and color and color ~= "" then
-				if HAS_HL_STACK and string_byte(color, 1) ~= 35 then
-					hl_prefix = "%#" .. group .. "#%$" .. color .. "$"
-				else
-					group = hl.derive_hl(group, { fg = color })
-				end
+local function resolve_comp_hl(comp, hl_key, tab_icon)
+	if comp.kind == KIND_ICON and tab_icon and not comp.has_custom_hl then
+		local color = tab_icon.color
+		if color and color ~= "" then
+			if HAS_HL_STACK and string_byte(color, 1) ~= 35 then
+				return comp.hl_prefix[hl_key] .. "%$" .. color .. "$"
 			end
-			text = comp.icon(tab.icon.str, tab_state)
-			comp.is_icon = true
-		elseif comp.icon_custom then
-			text = comp.icon_custom(tab_state)
-			comp.is_icon = true
-		elseif comp.static then
-			text = comp.static
-		elseif comp.text then
-			text = comp.text(tab_state)
+			return "%#" .. hl.derive_fg(comp.hl_group[hl_key], color) .. "#"
+		end
+	end
+	return comp.hl_prefix[hl_key]
+end
+
+local display_parts = {}
+
+---@return Rendered
+local function render_state(tab, state)
+	local tab_state = make_tab_state(tab, state)
+	local hl_key = band(state, HL_MASK)
+	local tab_icon = tab.icon
+	local bufnr = tab.buf
+
+	display_parts[1] = tab_on_click(bufnr)
+	local dn = 1
+	local tab_width = 0
+	local prev_hl = nil
+
+	for i = 1, #compiled_comps do
+		local comp = compiled_comps[i]
+		local kind = comp.kind
+		local text, text_width
+
+		if kind == KIND_STATIC then
+			text = comp.fn
+			text_width = comp.static_width
+		elseif kind == KIND_TEXT then
+			text = comp.fn(tab_state)
+		elseif kind == KIND_ICON then
+			if tab_icon then
+				text = comp.fn(tab_icon.str, tab_state)
+			end
+		elseif kind == KIND_ICON_CUSTOM then
+			text = comp.fn(tab_state)
 		end
 
 		if text then
-			hl_prefix = hl_prefix or ("%#" .. group .. "#")
-			local text_width = strwidth(text)
-			tab_width = tab_width + text_width
+			tab_width = tab_width + (text_width or strwidth(text))
+			local hl_prefix = resolve_comp_hl(comp, hl_key, tab_icon)
+			if hl_prefix ~= prev_hl then
+				dn = dn + 1
+				display_parts[dn] = hl_prefix
+				prev_hl = hl_prefix
+			end
+			dn = dn + 1
+			if comp.has_on_click then
+				display_parts[dn] = component_on_click(bufnr, i, text)
+			else
+				display_parts[dn] = text
+			end
+		end
+	end
 
+	return {
+		display = table_concat(display_parts, "", 1, dn),
+		width = tab_width,
+	}
+end
+
+--- Build per-component breakdown lazily (only needed for truncated edge tabs).
+---@return Components[]
+local function build_components(tab, state)
+	local tab_state = make_tab_state(tab, state)
+	local hl_key = band(state, HL_MASK)
+	local tab_icon = tab.icon
+	local bufnr = tab.buf
+	local components = {}
+
+	for i = 1, #compiled_comps do
+		local comp = compiled_comps[i]
+		local kind = comp.kind
+		local text, text_width
+
+		if kind == KIND_STATIC then
+			text = comp.fn
+			text_width = comp.static_width
+		elseif kind == KIND_TEXT then
+			text = comp.fn(tab_state)
+		elseif kind == KIND_ICON then
+			if tab_icon then
+				text = comp.fn(tab_icon.str, tab_state)
+			end
+		elseif kind == KIND_ICON_CUSTOM then
+			text = comp.fn(tab_state)
+		end
+
+		if text then
 			local component = {
 				text = text,
-				text_width = text_width,
-				hl = hl_prefix,
-				is_icon = comp.is_icon or false,
+				text_width = text_width or strwidth(text),
+				hl = resolve_comp_hl(comp, hl_key, tab_icon),
+				is_icon = comp.is_icon,
 			}
-			if comp.on_click then
-				local on_click_str = component_on_click(tab.buf, i, text)
-				local handlers = click_components_handlers[tab.buf]
-				if not handlers then
-					handlers = {}
-					click_components_handlers[tab.buf] = handlers
-				end
-				handlers[i] = comp.on_click
-				component.on_click = on_click_str
-				display[#display + 1] = hl_prefix .. on_click_str
-			else
-				display[#display + 1] = hl_prefix .. text
+			if comp.has_on_click then
+				component.on_click = component_on_click(bufnr, i, text)
+				component.comp_idx = i
 			end
 			components[#components + 1] = component
 		end
 	end
 
-	return {
-		components = components,
-		display = table_concat(display),
-		width = tab_width,
-	}
+	return components
+end
+
+---@return Components[]
+local function get_components(tab, state)
+	local rendered = tab.rendered[state]
+	local components = rendered.components
+	if not components then
+		components = build_components(tab, state)
+		rendered.components = components
+	end
+	return components
 end
 
 local rendered_mt = {
@@ -264,7 +380,7 @@ end
 ---@return string tail of the tab that fits in `width`
 function M.partial_left(tab, width, state)
 	state = state or STATES.VISIBLE
-	local components = tab.rendered[bor(state, tab.modified + tab.severity)].components
+	local components = get_components(tab, bor(state, tab.modified + tab.severity))
 	local parts = {}
 	local w = 0
 
@@ -275,7 +391,7 @@ function M.partial_left(tab, width, state)
 			if remaining > 0 then
 				local part = strcharpart(component.text, component.text_width - remaining)
 				parts[#parts + 1] = component.hl
-					.. (component.on_click and component_on_click(tab.buf, i, part) or part)
+					.. (component.on_click and component_on_click(tab.buf, component.comp_idx, part) or part)
 			end
 			break
 		end
@@ -294,7 +410,7 @@ end
 ---@param tab Tab
 ---@return string head of the tab that fits in `width`, padded to it
 function M.partial_right(tab, width)
-	local components = tab.rendered[STATES.VISIBLE + tab.modified + tab.severity].components
+	local components = get_components(tab, STATES.VISIBLE + tab.modified + tab.severity)
 	local parts = { tab_on_click(tab.buf) }
 	local w = 0
 	for i = 1, #components do
@@ -309,7 +425,7 @@ function M.partial_right(tab, width)
 				else
 					local part = strcharpart(component.text, 0, remaining, 1)
 					parts[#parts + 1] = component.hl
-						.. (component.on_click and component_on_click(tab.buf, i, part) or part)
+						.. (component.on_click and component_on_click(tab.buf, component.comp_idx, part) or part)
 				end
 				w = w + remaining
 			end
@@ -318,7 +434,7 @@ function M.partial_right(tab, width)
 		w = w + component.text_width
 		parts[#parts + 1] = component.hl .. (component.on_click or component.text)
 	end
-	parts[#parts + 1] = string_rep(" ", math_max(0, width - w))
+	parts[#parts + 1] = spaces(math_max(0, width - w))
 	return table_concat(parts)
 end
 

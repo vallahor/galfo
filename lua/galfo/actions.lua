@@ -15,7 +15,8 @@ local nvim_buf_delete = api.nvim_buf_delete
 local nvim_buf_call = api.nvim_buf_call
 local redrawtabline = vim.cmd.redrawtabline
 
-local bo = vim.bo
+local bufopt = S.bufopt
+local set_bufopt = S.set_bufopt
 local I = S.opts
 local viewport = S.viewport
 local viewport_state = S.viewport_state
@@ -116,9 +117,9 @@ end
 --- Move the current tab to `to` (the shifted tabs rerender on the next render).
 local function move_current(to)
 	tabline.move(current_index(), to)
-	if I.dynamic.index then
-		viewport_state.tab_width_changed = true
-	end
+	viewport.index = to
+	viewport_state.tab_width_changed = true
+	viewport_state.updated = true
 	redrawtabline()
 end
 
@@ -184,37 +185,67 @@ function M.move_tab_right_cycle()
 	end
 end
 
+--- Confirm saving/discarding a modified buffer. Returns true if closing should proceed.
+local function confirm_close(bufnr, force)
+	if force or not bufopt(bufnr, "modified") then
+		return true
+	end
+	local choice = vim.fn.confirm("Unsaved changes:", "&Save\n&Discard\n&Cancel", 1)
+	if choice == 1 then
+		local ok, err = pcall(nvim_buf_call, bufnr, function()
+			vim.cmd.write()
+		end)
+		if not ok then
+			-- Keep the buffer: closing it now would drop the unsaved changes.
+			local msg = tostring(err)
+			vim.notify(msg:match("E%d+:[^\n]*") or msg, vim.log.levels.ERROR)
+			return false
+		end
+		return true
+	elseif choice == 2 then
+		return true
+	end
+	return false
+end
+
+local function delete_buf(bufnr)
+	if not nvim_buf_is_valid(bufnr) then
+		return
+	end
+	if I.should_quit[bufopt(bufnr, "filetype")] then
+		vim.cmd.q()
+	else
+		nvim_buf_delete(bufnr, { force = true })
+	end
+end
+
 function M.close_tab(bufnr, force)
 	bufnr = bufnr == 0 and nvim_get_current_buf() or bufnr
 	if not buf_index[bufnr] or pins[bufnr] then
 		return
 	end
-
-	if not force and bo[bufnr].modified then
-		local choice = vim.fn.confirm("Unsaved changes:", "&Save\n&Discard\n&Cancel", 1)
-		if choice == 1 then
-			local ok, err = pcall(nvim_buf_call, bufnr, function()
-				vim.cmd.write()
-			end)
-			if not ok then
-				-- Keep the buffer: closing it now would drop the unsaved changes.
-				local msg = tostring(err)
-				vim.notify(msg:match("E%d+:[^\n]*") or msg, vim.log.levels.ERROR)
-				return
-			end
-			M.close_tab(bufnr, true)
-		elseif choice == 2 then
-			M.close_tab(bufnr, true)
-		end
+	if not confirm_close(bufnr, force) then
 		return
 	end
 
 	tabline.remove(bufnr, true)
+	delete_buf(bufnr)
+end
 
-	if I.should_quit[bo[bufnr].filetype] then
-		vim.cmd.q()
-	elseif nvim_buf_is_valid(bufnr) then
-		nvim_buf_delete(bufnr, { force = true })
+local function close_many(candidates, force)
+	local to_close = {}
+	for i = 1, #candidates do
+		local bufnr = candidates[i]
+		if buf_index[bufnr] and not pins[bufnr] and confirm_close(bufnr, force) then
+			to_close[#to_close + 1] = bufnr
+		end
+	end
+	if #to_close == 0 then
+		return
+	end
+	tabline.remove_many(to_close, true)
+	for i = 1, #to_close do
+		delete_buf(to_close[i])
 	end
 end
 
@@ -234,29 +265,34 @@ end
 
 function M.close_all_tab_left(force)
 	local index = buf_index[nvim_get_current_buf()]
-	if not index then
+	if not index or index <= 1 then
 		return
 	end
-	for i = index - 1, 1, -1 do
-		M.close_tab(buf_cache[i], force)
+	local candidates = {}
+	for i = 1, index - 1 do
+		candidates[#candidates + 1] = buf_cache[i]
 	end
+	close_many(candidates, force)
 end
 
 function M.close_all_tab_right(force)
 	local index = buf_index[nvim_get_current_buf()]
-	if not index then
+	if not index or index >= #buf_cache then
 		return
 	end
-	for i = #buf_cache, index + 1, -1 do
-		M.close_tab(buf_cache[i], force)
-		viewport_state.tab_width_changed = true
+	local candidates = {}
+	for i = index + 1, #buf_cache do
+		candidates[#candidates + 1] = buf_cache[i]
 	end
+	close_many(candidates, force)
 end
 
 function M.close_all_tabs(force)
-	for i = #buf_cache, 1, -1 do
-		M.close_tab(buf_cache[i], force)
+	local candidates = {}
+	for i = 1, #buf_cache do
+		candidates[i] = buf_cache[i]
 	end
+	close_many(candidates, force)
 end
 
 function M.close_all_tabs_ignore_pinned(force)
@@ -278,10 +314,10 @@ function M.toggle_pin(bufnr)
 	-- Better than spread the logic across autocmds.
 	if nvim_buf_get_name(bufnr) == "" then
 		if pins[bufnr] then
-			bo[bufnr].modified = true
+			set_bufopt(bufnr, "modified", true)
 		elseif api.nvim_buf_line_count(bufnr) == 1 and api.nvim_buf_get_lines(bufnr, 0, 1, false)[1] == "" then
 			-- Unpinned and still empty: drop the 'modified' flag set by the pin.
-			bo[bufnr].modified = false
+			set_bufopt(bufnr, "modified", false)
 		end
 	end
 
@@ -294,15 +330,18 @@ end
 
 function M.on_component_click(id, clicks, button, mods)
 	local bufnr = rshift(id, 16)
-	local handlers = S.click_components_handlers[bufnr]
-	local handler = handlers and handlers[band(id, 0xFFFF)]
+	if not buf_index[bufnr] then
+		return
+	end
+	local comp = I.tabs[band(id, 0xFFFF)]
+	local handler = comp and comp.on_click
 	if handler then
 		handler(bufnr, clicks, button, mods)
 	end
 end
 
 function M.on_tab_click(bufnr, clicks, button, mods)
-	local handler = S.click_tab_handlers[bufnr]
+	local handler = buf_index[bufnr] and I.tab.on_click
 	if not handler then
 		return
 	end

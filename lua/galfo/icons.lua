@@ -12,9 +12,9 @@ local provider
 ---@type fun(ext: string): string, string?
 local get_icon
 
----@type {[string]: {count: integer, icon: string, color: string}?}
+---@type table<string, TabIcon|false?>
 local cache = {}
-
+local cache_size = 0
 local getters = {
 	["mini.icons"] = function(ext)
 		local icon, group = provider.get("extension", ext)
@@ -54,17 +54,12 @@ function M.setup(opts)
 	return enabled
 end
 
-local function release(ext)
-	local entry = cache[ext]
-	if not entry then
-		return
-	end
-	entry.count = entry.count - 1
-	if entry.count == 0 then
-		cache[ext] = nil
-	end
+function M.clear_cache()
+	cache = {}
+	cache_size = 0
 end
-M.release = release
+
+function M.release(_ext) end
 
 ---@return TabIcon?
 function M.acquire(ext)
@@ -72,18 +67,23 @@ function M.acquire(ext)
 		return nil
 	end
 	local entry = cache[ext]
-	if entry then
-		entry.count = entry.count + 1
-	else
-		local icon, color = get_icon(ext)
-		entry = { icon = icon, color = color, count = 1 }
-		cache[ext] = entry
+	if entry ~= nil then
+		return entry or nil
 	end
-	if entry.icon == "" then
-		release(ext)
+	local icon, color = get_icon(ext)
+	if cache_size >= 512 then
+		cache = {}
+		cache_size = 0
+	end
+	if not icon or icon == "" then
+		cache[ext] = false
+		cache_size = cache_size + 1
 		return nil
 	end
-	return { str = entry.icon, color = entry.color }
+	entry = { str = icon, color = color }
+	cache[ext] = entry
+	cache_size = cache_size + 1
+	return entry
 end
 
 return M

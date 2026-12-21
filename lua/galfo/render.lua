@@ -401,6 +401,10 @@ function M.render()
 
 	local n_tabs = #tabs_cache
 	if n_tabs == 0 then
+		viewport_state.updated = false
+		viewport_state.size_changed = false
+		viewport_state.tab_width_changed = false
+		viewport_state.simple_redraw = false
 		viewport.display = viewport.endfix
 		return viewport.display
 	end
@@ -473,8 +477,9 @@ function M.render()
 	n = n + 3
 
 	if sidebar.right then
-		n = n + 1
-		parts[n] = right_sidebar_pad(width, filled) .. sidebar_str
+		parts[n + 1] = right_sidebar_pad(width, filled)
+		parts[n + 2] = sidebar_str
+		n = n + 2
 	end
 
 	viewport_state.updated = false

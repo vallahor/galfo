@@ -14,6 +14,7 @@ local nvim_win_resize = api.nvim_win_resize
 local math_min = math.min
 
 local bufopt = S.bufopt
+local set_bufopt = S.set_bufopt
 local I = S.opts
 local viewport = S.viewport
 local viewport_state = S.viewport_state
@@ -279,8 +280,7 @@ function M.restore_session(state)
 		local path = state.tabs[i]
 		if vim.uv.fs_stat(path) then
 			local buf = fn.bufadd(path)
-			fn.bufload(buf)
-			vim.bo[buf].buflisted = true
+			set_bufopt(buf, "buflisted", true)
 			pins[buf] = state.pins[path] or nil
 			bufs[#bufs + 1] = buf
 			bufs_by_path[path] = buf

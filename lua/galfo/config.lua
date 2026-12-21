@@ -1,11 +1,13 @@
-local fnamemodify = vim.fn.fnamemodify
+local S = require("galfo.state")
+
 local nvim_buf_get_name = vim.api.nvim_buf_get_name
+local bufopt = S.bufopt
 
 local string_gsub = string.gsub
 local string_match = string.match
+local string_sub = string.sub
 
-local IS_WINDOWS = vim.fn.has("win32") == 1
-
+local IS_WINDOWS = S.IS_WINDOWS
 local M = {}
 
 M.defaults = {
@@ -16,7 +18,7 @@ M.defaults = {
 		focused = { default = "TablineFocused", modified = "" },
 	},
 
-	session_dir = vim.fn.stdpath("data") .. "/galfo",
+	session_dir = nil,
 
 	-- Always show the file path in the tab. For long paths, consider customizing
 	-- the `resolve_buf_name` function in the config to shorten or format them.
@@ -28,22 +30,31 @@ M.defaults = {
 			return "", "[No Name]", ""
 		end
 
-		local buftype = vim.bo[buf].buftype
+		local buftype = bufopt(buf, "buftype")
 		if buftype == "terminal" then
 			return "", "terminal", ""
 		elseif buftype == "nofile" or buftype == "acwrite" then
 			return "", bufname, ""
 		end
 
-		local tail = fnamemodify(bufname, ":t")
-		local ext = fnamemodify(bufname, ":e")
-		local relative = fnamemodify(bufname, ":~:.")
-
-		if IS_WINDOWS then
-			relative = string_gsub(relative, "\\", "/")
+		local path = IS_WINDOWS and string_gsub(bufname, "\\", "/") or bufname
+		local dir_full, tail = string_match(path, "^(.*/)([^/]*)$")
+		if not tail then
+			tail = path
+			dir_full = ""
 		end
+		local ext = string_match(tail, "^.+%.([^.]+)$") or ""
 
-		local dir = string_match(relative, "^(.*/)") or ""
+		local dir = dir_full
+		local cwd_prefix = S.cwd_prefix
+		if cwd_prefix and string_sub(dir_full, 1, #cwd_prefix) == cwd_prefix then
+			dir = string_sub(dir_full, #cwd_prefix + 1)
+		else
+			local home_prefix = S.home_prefix
+			if home_prefix and string_sub(dir_full, 1, #home_prefix) == home_prefix then
+				dir = "~/" .. string_sub(dir_full, #home_prefix + 1)
+			end
+		end
 
 		return dir, tail, ext
 	end,
@@ -180,7 +191,7 @@ M.defaults = {
 	-- The index is if you want to display the tab index position.
 	-- So it will update whenever that position changes.
 	-- dynamic = { index = false, diagnostics = true, focused = { diagnostics = false }, visible = { diagnostics = true } },
-	dynamic = { index = true, diagnostics = true },
+	dynamic = { index = false, diagnostics = false },
 
 	-- `first`: appears for the first tab.
 	-- `last`: appears for the last tab if tab is fullfilled.

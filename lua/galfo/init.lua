@@ -1,13 +1,13 @@
 local S = require("galfo.state")
+local config_mod = require("galfo.config")
 local hl = require("galfo.highlights")
 local icons = require("galfo.icons")
+local Tab = require("galfo.tab")
 local tabline = require("galfo.tabline")
 local sidebar = require("galfo.sidebar")
 local render = require("galfo.render")
 local actions = require("galfo.actions")
-local session = require("galfo.session")
 local autocmds = require("galfo.autocmds")
-
 local STATES = S.STATES
 local I = S.opts
 
@@ -44,20 +44,36 @@ for _, name in ipairs({
 	Galfo[name] = actions[name]
 end
 
--- Sessions
-Galfo.capture_session = session.capture_session
-Galfo.restore_session = session.restore_session
-Galfo.save_session = session.save_session
-Galfo.load_session = session.load_session
+-- Sessions (loaded lazily on first use)
+local session_mod
+local function get_session()
+	if not session_mod then
+		session_mod = require("galfo.session")
+	end
+	return session_mod
+end
+
+function Galfo.capture_session()
+	return get_session().capture_session()
+end
+
+function Galfo.restore_session(state)
+	return get_session().restore_session(state)
+end
+
+function Galfo.save_session(path, name)
+	return get_session().save_session(path, name)
+end
+
+function Galfo.load_session(path, name)
+	return get_session().load_session(path, name)
+end
 
 Galfo.execute_buf_queue = tabline.execute_buf_queue
 
 _G.GalfoRender = render.render
 _G.ComponentOnClick = actions.on_component_click
 _G.TabOnClick = actions.on_tab_click
-vim.o.tabline = "%!v:lua.GalfoRender()"
-vim.o.showtabline = 2
-
 ---@param list string[]
 ---@return table<string, true>
 local function to_set(list)
@@ -97,7 +113,7 @@ local function init_dynamic(dynamic)
 end
 
 function Galfo.setup(opts)
-	local config = vim.tbl_deep_extend("force", vim.deepcopy(S.config), opts or {})
+	local config = config_mod.resolve(opts)
 	S.config = config
 
 	I.diag_filter = config.diagnostics.filter
@@ -125,6 +141,7 @@ function Galfo.setup(opts)
 	I.buf_queue = {}
 
 	config.icons.enabled = icons.setup(config.icons)
+	Tab.setup(config.tabs, config.base_highlights)
 	sidebar.setup(config.sidebar)
 	render.setup_indicators(config.indicators)
 
@@ -134,6 +151,8 @@ function Galfo.setup(opts)
 	init_dynamic(config.dynamic)
 	tabline.init_bufs()
 	autocmds.setup(config)
-end
 
+	vim.o.tabline = "%!v:lua.GalfoRender()"
+	vim.o.showtabline = 2
+end
 return Galfo

@@ -13,6 +13,8 @@ local nvim_create_buf = api.nvim_create_buf
 local nvim_get_current_buf = api.nvim_get_current_buf
 local nvim_get_current_win = api.nvim_get_current_win
 local nvim_list_bufs = api.nvim_list_bufs
+local nvim_list_wins = api.nvim_list_wins
+local nvim_win_get_buf = api.nvim_win_get_buf
 local nvim_win_set_buf = api.nvim_win_set_buf
 local win_findbuf = vim.fn.win_findbuf
 local redrawtabline = vim.cmd.redrawtabline
@@ -33,7 +35,7 @@ local buf_index = S.buf_index
 local pins = S.pins
 local diag_cache = S.diag_cache
 local repeated_names = S.repeated_names
-
+local unnamed_bufs = S.unnamed_bufs
 local M = {}
 
 --- Update the bufnr -> index map for the positions `from`..`to` (default: to
@@ -113,7 +115,7 @@ local function repeated_names_remove(buf, tail)
 	entry.count = entry.count - 1
 	if entry.count == 0 then
 		repeated_names[tail] = nil
-	else
+	elseif entry.count == 1 then
 		refresh_others(entry, buf)
 	end
 end
@@ -127,7 +129,7 @@ local function repeated_names_insert(buf, tail)
 	if not entry.bufs[buf] then
 		entry.bufs[buf] = true
 		entry.count = entry.count + 1
-		if entry.count > 1 then
+		if entry.count == 2 then
 			refresh_others(entry, buf)
 		end
 	end
@@ -145,6 +147,7 @@ function M.rename(buf)
 	end
 	local tail = old_tab.tail
 	local dir, new_tail, ext = I.resolve_buf_name(buf)
+	unnamed_bufs[buf] = nvim_buf_get_name(buf) == "" or nil
 	if not I.always_show_path and tail ~= new_tail then
 		repeated_names_remove(buf, tail)
 		repeated_names_insert(buf, new_tail)
@@ -158,6 +161,7 @@ end
 
 function M.insert(buf)
 	local dir, tail, ext = I.resolve_buf_name(buf)
+	unnamed_bufs[buf] = nvim_buf_get_name(buf) == "" or nil
 	if not I.always_show_path then
 		repeated_names_insert(buf, tail)
 	end
@@ -215,8 +219,11 @@ function M.remove(bufnr, replace_windows)
 	buf_index[bufnr] = nil
 	diag_cache[bufnr] = nil
 	pins[bufnr] = nil
-	S.click_tab_handlers[bufnr] = nil
-	S.click_components_handlers[bufnr] = nil
+	unnamed_bufs[bufnr] = nil
+	if S.focused_buf == bufnr then
+		S.focused_buf = nil
+	end
+	reindex(index)
 
 	viewport_state.tab_width_changed = true
 
@@ -258,10 +265,140 @@ function M.remove(bufnr, replace_windows)
 			I.on_buf_replaced(cur_win, win)
 		end
 	end
-	reindex(index)
 
 	if I.dynamic.index then
 		mark_dirty(index, #tabs_cache)
+	end
+end
+
+--- Batch-remove buffers in O(N), with a single reindex and window replacement pass.
+---@param bufs integer[]
+---@param replace_windows boolean? move windows showing removed bufs to a surviving tab
+function M.remove_many(bufs, replace_windows)
+	local to_remove = {}
+	local count = 0
+	local min_index = #buf_cache + 1
+	local removed_before_lo = 0
+
+	for i = 1, #bufs do
+		local bufnr = bufs[i]
+		local index = buf_index[bufnr]
+		if index and not to_remove[bufnr] then
+			to_remove[bufnr] = true
+			count = count + 1
+			if index < min_index then
+				min_index = index
+			end
+			if index < viewport.lo then
+				removed_before_lo = removed_before_lo + 1
+			end
+		end
+	end
+	if count == 0 then
+		return
+	end
+
+	local affected_tails = {}
+	for bufnr in pairs(to_remove) do
+		local index = buf_index[bufnr]
+		local tab = tabs_cache[index]
+		if tab.icon then
+			icons.release(tab.ext)
+		end
+		local entry = repeated_names[tab.tail]
+		if entry and entry.bufs[bufnr] then
+			entry.bufs[bufnr] = nil
+			entry.count = entry.count - 1
+			if entry.count == 0 then
+				repeated_names[tab.tail] = nil
+				affected_tails[tab.tail] = nil
+			elseif entry.count == 1 then
+				affected_tails[tab.tail] = entry
+			end
+		end
+		viewport.total_tabs_width = viewport.total_tabs_width - tab.width
+		buf_index[bufnr] = nil
+		diag_cache[bufnr] = nil
+		pins[bufnr] = nil
+		unnamed_bufs[bufnr] = nil
+	end
+	if S.focused_buf and to_remove[S.focused_buf] then
+		S.focused_buf = nil
+	end
+
+	local n = #buf_cache
+	local write = min_index
+	for read = min_index, n do
+		local b = buf_cache[read]
+		if not to_remove[b] then
+			buf_cache[write] = b
+			tabs_cache[write] = tabs_cache[read]
+			buf_index[b] = write
+			write = write + 1
+		end
+	end
+	for i = write, n do
+		buf_cache[i] = nil
+		tabs_cache[i] = nil
+	end
+
+	for _, entry in pairs(affected_tails) do
+		if entry.count == 1 then
+			for b in pairs(entry.bufs) do
+				Tab.refresh(buf_index[b])
+			end
+		end
+	end
+
+	viewport_state.tab_width_changed = true
+	viewport_state.updated = true
+
+	if removed_before_lo > 0 then
+		viewport.lo = math_max(1, viewport.lo - removed_before_lo)
+		viewport.left_reserved = 0
+	end
+
+	if replace_windows then
+		local wins_to_replace = {}
+		local all_wins = nvim_list_wins()
+		for i = 1, #all_wins do
+			local win = all_wins[i]
+			if to_remove[nvim_win_get_buf(win)] then
+				wins_to_replace[#wins_to_replace + 1] = win
+			end
+		end
+		if #wins_to_replace > 0 then
+			local replacement = buf_cache[min_index] or buf_cache[min_index - 1]
+			if not replacement then
+				local all_bufs = nvim_list_bufs()
+				for i = 1, #all_bufs do
+					local buf = all_bufs[i]
+					if
+						not to_remove[buf]
+						and bufopt(buf, "buflisted")
+						and nvim_buf_is_valid(buf)
+						and nvim_buf_get_name(buf) == ""
+					then
+						replacement = buf
+						break
+					end
+				end
+				if not replacement then
+					replacement = nvim_create_buf(true, false)
+				end
+			end
+
+			local cur_win = nvim_get_current_win()
+			for i = 1, #wins_to_replace do
+				local win = wins_to_replace[i]
+				nvim_win_set_buf(win, replacement)
+				I.on_buf_replaced(cur_win, win)
+			end
+		end
+	end
+
+	if I.dynamic.index then
+		mark_dirty(min_index, #tabs_cache)
 	end
 end
 
@@ -273,7 +410,7 @@ function M.unfocus()
 		return false
 	end
 	local tab = tabs_cache[index]
-	if tab.visibility == STATES.VISIBLE then
+	if not tab or tab.visibility == STATES.VISIBLE then
 		return false
 	end
 	tab.visibility = STATES.VISIBLE
@@ -313,18 +450,20 @@ function M.delete_empty_unnamed()
 		return false
 	end
 	S.cleanup_scheduled = false
+	if next(unnamed_bufs) == nil then
+		return false
+	end
 	local deleted = false
-	for i = #buf_cache, 1, -1 do
-		local buf = buf_cache[i]
-		if
-			buf
-			and not pins[buf]
-			and nvim_buf_is_valid(buf)
-			and nvim_buf_get_name(buf) == ""
+	for buf in pairs(unnamed_bufs) do
+		if not nvim_buf_is_valid(buf) or nvim_buf_get_name(buf) ~= "" then
+			unnamed_bufs[buf] = nil
+		elseif
+			not pins[buf]
 			and bufopt(buf, "buftype") == ""
 			and #win_findbuf(buf) == 0
 			and is_empty(buf)
 		then
+			unnamed_bufs[buf] = nil
 			nvim_buf_delete(buf, { force = true })
 			deleted = true
 		end
@@ -338,6 +477,7 @@ function M.execute_buf_queue()
 		return
 	end
 	I.buf_queue = {}
+	local cleanup = S.cleanup_scheduled
 	-- Drop hidden empty [No Name] tabs before inserting the new file and
 	-- redrawing, so the tabline replaces [No Name] in place without a flicker.
 	M.delete_empty_unnamed()
@@ -354,6 +494,10 @@ function M.execute_buf_queue()
 		then
 			M.insert(buf)
 		end
+	end
+	if cleanup and next(unnamed_bufs) ~= nil then
+		S.cleanup_scheduled = true
+		M.delete_empty_unnamed()
 	end
 	redrawtabline()
 end

@@ -2,13 +2,17 @@ local S = require("galfo.state")
 local Tab = require("galfo.tab")
 local tabline = require("galfo.tabline")
 local sidebar_mod = require("galfo.sidebar")
+local hl = require("galfo.highlights")
+local icons = require("galfo.icons")
 
 local api = vim.api
+local nvim_create_augroup = api.nvim_create_augroup
 local nvim_create_autocmd = api.nvim_create_autocmd
 local nvim_buf_is_valid = api.nvim_buf_is_valid
 local nvim_buf_get_name = api.nvim_buf_get_name
 local nvim_get_current_buf = api.nvim_get_current_buf
 local nvim_get_current_win = api.nvim_get_current_win
+local nvim_win_is_valid = api.nvim_win_is_valid
 local nvim_get_option_value = api.nvim_get_option_value
 local diagnostic_count = vim.diagnostic.count
 local redrawtabline = vim.cmd.redrawtabline
@@ -24,7 +28,7 @@ local tabs_cache = S.tabs_cache
 local buf_index = S.buf_index
 local pins = S.pins
 local diag_cache = S.diag_cache
-
+local unnamed_bufs = S.unnamed_bufs
 local M = {}
 
 local diag_to_state = {
@@ -68,59 +72,64 @@ local function schedule_cleanup()
 	end
 end
 
-local function setup_buffers()
+local function setup_buffers(group)
 	-- Queue on BufAdd as well as BufWinEnter. Some pickers (for example fff)
 	-- bulk-open files with bufadd() and never display every added buffer in a
 	-- window. Defer filtering so the creator can finish setting 'buflisted',
 	-- 'buftype', and 'filetype' before `config.ignore` is evaluated.
 	nvim_create_autocmd({ "BufAdd", "BufWinEnter" }, {
+		group = group,
 		callback = function(ev)
 			local buf = ev.buf
-			if not nvim_buf_is_valid(buf) or buf_index[buf] then
+			if not nvim_buf_is_valid(buf) then
 				return
 			end
-			if ev.event ~= "BufAdd" and not bufopt(buf, "buflisted") then
-				return
+			local is_win_enter = ev.event == "BufWinEnter"
+			local listed
+
+			if not buf_index[buf] then
+				listed = bufopt(buf, "buflisted")
+				if not is_win_enter or listed then
+					if I.restoring_session and listed then
+						tabline.insert(buf)
+					else
+						local queue = I.buf_queue
+						queue[#queue + 1] = buf
+						if #queue == 1 then
+							vim.schedule(tabline.execute_buf_queue)
+						end
+					end
+				end
 			end
-			if I.restoring_session and bufopt(buf, "buflisted") then
-				tabline.insert(buf)
-			else
-				local queue = I.buf_queue
-				queue[#queue + 1] = buf
-				if #queue == 1 then
-					vim.schedule(tabline.execute_buf_queue)
+
+			if is_win_enter and not S.cleanup_scheduled and (next(unnamed_bufs) ~= nil or #I.buf_queue > 0) then
+				if listed == nil then
+					listed = bufopt(buf, "buflisted")
+				end
+				if listed and bufopt(buf, "buftype") == "" and nvim_buf_get_name(buf) ~= "" then
+					S.cleanup_scheduled = true
+					if #I.buf_queue == 0 then
+						vim.schedule(schedule_cleanup)
+					end
 				end
 			end
 		end,
 	})
 
-	nvim_create_autocmd("BufWinEnter", {
+	nvim_create_autocmd("BufEnter", {
+		group = group,
 		callback = function(ev)
 			local buf = ev.buf
-			if
-				S.cleanup_scheduled
-				or not bufopt(buf, "buflisted")
-				or bufopt(buf, "buftype") ~= ""
-				or nvim_buf_get_name(buf) == ""
-			then
+			if buf == S.focused_buf and not sidebar.focus then
+				viewport.buf = buf
 				return
 			end
-			S.cleanup_scheduled = true
-			if #I.buf_queue == 0 then
-				vim.schedule(schedule_cleanup)
-			end
-		end,
-	})
-
-	nvim_create_autocmd("BufEnter", {
-		callback = function(ev)
-			local buf = ev.buf
 			if S.focused_buf ~= buf and tabline.unfocus() then
 				viewport_state.tab_width_changed = true
 			end
 			viewport.buf = buf
 
-			if sidebar.enabled and sidebar_filetypes[bufopt(buf, "filetype")] then
+			if sidebar.enabled and not buf_index[buf] and sidebar_filetypes[bufopt(buf, "filetype")] then
 				sidebar.winnr = ev.win or nvim_get_current_win()
 			else
 				sidebar.focus = false
@@ -132,6 +141,7 @@ local function setup_buffers()
 
 	-- A wiped buffer is gone, even when pinned: drop its tab.
 	nvim_create_autocmd("BufWipeout", {
+		group = group,
 		callback = function(ev)
 			if not buf_index[ev.buf] then
 				return
@@ -142,6 +152,7 @@ local function setup_buffers()
 	})
 
 	nvim_create_autocmd("BufDelete", {
+		group = group,
 		callback = function(ev)
 			if not buf_index[ev.buf] or pins[ev.buf] then
 				return
@@ -151,13 +162,32 @@ local function setup_buffers()
 	})
 
 	nvim_create_autocmd("BufFilePost", {
+		group = group,
 		callback = function(ev)
 			tabline.rename(ev.buf)
 		end,
 	})
+
+	nvim_create_autocmd("DirChanged", {
+		group = group,
+		callback = S.refresh_cwd,
+	})
+
+	nvim_create_autocmd("ColorScheme", {
+		group = group,
+		callback = function()
+			hl.clear_cache()
+			icons.clear_cache()
+			if not S.HAS_HL_STACK and #tabs_cache > 0 then
+				tabline.mark_dirty(1, #tabs_cache)
+				viewport_state.updated = true
+				redrawtabline()
+			end
+		end,
+	})
 end
 
-local function setup_modified()
+local function setup_modified(group)
 	local modified_opts = { buf = 0 }
 
 	local function on_modified_changed(ev)
@@ -186,20 +216,21 @@ local function setup_modified()
 	end
 
 	if vim.fn.exists("##BufModifiedSet") == 1 then
-		nvim_create_autocmd("BufModifiedSet", { callback = on_modified_changed })
+		nvim_create_autocmd("BufModifiedSet", { group = group, callback = on_modified_changed })
 	else
 		-- Nvim 0.13 removed BufModifiedSet. OptionSet does not fire for every
 		-- 'modified' change, so the text and write events cover the rest.
-		nvim_create_autocmd("OptionSet", { pattern = "modified", callback = on_modified_changed })
+		nvim_create_autocmd("OptionSet", { group = group, pattern = "modified", callback = on_modified_changed })
 		nvim_create_autocmd(
 			{ "TextChanged", "TextChangedI", "BufWritePost", "BufReadPost" },
-			{ callback = on_modified_changed }
+			{ group = group, callback = on_modified_changed }
 		)
 	end
 end
 
-local function setup_diagnostics()
+local function setup_diagnostics(group)
 	nvim_create_autocmd("DiagnosticChanged", {
+		group = group,
 		callback = function(ev)
 			local index = buf_index[ev.buf]
 			if not index then
@@ -228,6 +259,13 @@ local function setup_diagnostics()
 			end
 
 			tab.severity = new_severity
+
+			-- Off-screen tabs defer display recomputation until scrolled into view.
+			if index < viewport.lo - 1 or index > viewport.hi + 1 then
+				tab.stale = true
+				return
+			end
+
 			local width_changed = Tab.set_display(tab)
 
 			if tabline.redraw_tab(index, width_changed) then
@@ -246,31 +284,62 @@ local function setup_diagnostics()
 	})
 end
 
-local function setup_resize()
-	nvim_create_autocmd({ "VimResized", "WinResized" }, {
-		callback = function()
-			local sidebar_width = sidebar_mod.render()
-			local columns = vim.o.columns
-			-- WinResized fires for every split resize; the tabline only cares
-			-- when its own width changes.
-			if sidebar_width ~= viewport.sidebar_width or columns ~= viewport.width then
-				viewport.sidebar_width = sidebar_width
-				viewport.width = columns
-				viewport_state.size_changed = true
-			end
-		end,
+local function setup_resize(group, sidebar_enabled)
+	local function sync_size()
+		local sidebar_width = sidebar_mod.render()
+		local columns = vim.o.columns
+		if sidebar_width ~= viewport.sidebar_width or columns ~= viewport.width then
+			viewport.sidebar_width = sidebar_width
+			viewport.width = columns
+			viewport_state.size_changed = true
+		end
+	end
+
+	nvim_create_autocmd("VimResized", {
+		group = group,
+		callback = sync_size,
 	})
+
+	if sidebar_enabled then
+		nvim_create_autocmd("WinResized", {
+			group = group,
+			callback = function()
+				local winnr = sidebar.winnr
+				if not winnr then
+					return
+				end
+				if nvim_win_is_valid(winnr) then
+					local ev = vim.v.event
+					local wins = ev and ev.windows
+					if wins then
+						local hit = false
+						for i = 1, #wins do
+							if wins[i] == winnr then
+								hit = true
+								break
+							end
+						end
+						if not hit then
+							return
+						end
+					end
+				end
+				sync_size()
+			end,
+		})
+	end
 end
 
 function M.setup(config)
-	setup_buffers()
+	local group = nvim_create_augroup("Galfo", { clear = true })
+	setup_buffers(group)
 	if not config.no_modified then
-		setup_modified()
+		setup_modified(group)
 	end
 	if not config.no_diagnostic then
-		setup_diagnostics()
+		setup_diagnostics(group)
 	end
-	setup_resize()
+	setup_resize(group, config.sidebar.enabled)
 end
 
 return M

@@ -3,8 +3,10 @@
 local lshift = require("bit").lshift
 
 local nvim_get_option_value = vim.api.nvim_get_option_value
+local nvim_set_option_value = vim.api.nvim_set_option_value
 local string_rep = string.rep
-
+local string_gsub = string.gsub
+local string_sub = string.sub
 local S = {}
 
 S.STATES = {
@@ -20,9 +22,8 @@ S.STATES = {
 S.HAS_HL_STACK = vim.fn.has("nvim-0.12") == 1
 S.IS_WINDOWS = vim.fn.has("win32") == 1
 
---- User config merged with the defaults (replaced on setup).
-S.config = require("galfo.config").defaults
-
+--- User config merged with the defaults (set on setup).
+S.config = nil
 --- Options derived from the config on setup (hot-path lookups).
 S.opts = {
 	dynamic = { index = false, diagnostics = {} },
@@ -137,12 +138,8 @@ S.pins = {}
 S.diag_cache = {}
 ---@type table<string, {count: integer, bufs: table<integer, boolean?>}?>
 S.repeated_names = {}
-
----@type table<integer, table<integer, function>?>
-S.click_components_handlers = {}
----@type table<integer, function?>
-S.click_tab_handlers = {}
-
+---@type table<integer, true?>
+S.unnamed_bufs = {}
 -- Buffer of the only tab in the FOCUSED state. Every focus change goes
 -- through it, so a missed BufEnter cannot leave two focused tabs.
 ---@type integer?
@@ -170,6 +167,33 @@ function S.bufopt(buf, name)
 	return nvim_get_option_value(name, bufopt_opts)
 end
 
+---@param buf integer
+---@param name string
+---@param value any
+function S.set_bufopt(buf, name, value)
+	bufopt_opts.buf = buf
+	nvim_set_option_value(name, value, bufopt_opts)
+end
+
+local function normalize_prefix(dir)
+	if not dir or dir == "" then
+		return nil
+	end
+	if S.IS_WINDOWS then
+		dir = string_gsub(dir, "\\", "/")
+	end
+	if string_sub(dir, -1) ~= "/" then
+		dir = dir .. "/"
+	end
+	return dir
+end
+
+S.home_prefix = normalize_prefix(vim.uv.os_homedir())
+S.cwd_prefix = normalize_prefix(vim.uv.cwd())
+
+function S.refresh_cwd()
+	S.cwd_prefix = normalize_prefix(vim.uv.cwd())
+end
 ---@type table<integer, string?>
 local spaces_cache = {}
 

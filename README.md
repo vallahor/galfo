@@ -307,7 +307,7 @@ galfo.setup({
 	-- The index is if you want to display the tab index position.
 	-- So it will update whenever that position changes.
 	-- dynamic = { index = false, diagnostics = true, focused = { diagnostics = false }, visible = { diagnostics = true } },
-	dynamic = { index = true, diagnostics = true },
+  dynamic = { index = false, diagnostics = false },
 
 	-- `first`: appears for the first tab.
 	-- `last`: appears for the last tab if tab is fullfilled.
